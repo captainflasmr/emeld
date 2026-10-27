@@ -728,7 +728,7 @@ added/deleted/identical file is shown at the appropriate revision."
        (t (message "No file on this side")))))))
 
 (defun emeld--git-soft-diff (node)
-  "Preview NODE in git mode for `emeld-soft-diff' (SPC) without selecting.
+  "Preview NODE in git mode for `emeld-soft-diff' (`=') without selecting.
 A modified file shows a `git diff'; an added/deleted/identical file is
 displayed at its revision in another window."
   (let ((rel (emeld--node-relpath node))

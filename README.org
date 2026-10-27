@@ -20,9 +20,9 @@ Emeld is a simple, side-by-side directory comparison tool for Emacs. It is desig
 - Dired-style, per-side marking (~m~/~u~/~U~): the ~*~ sits in the column of the side you mark, and a node can be marked left, right, or both.  Copy/sync (~C~) makes the *other* side match the side you marked — a node marked on the side that has the file is copied across, while a node marked on its empty (struck-through) side is *deleted* from the other side, so you can resolve a one-sided file either way.  Bulk delete (~x~) deletes from every marked side; bulk-mark by status (~* m~ modified, ~* l~ left-only, ~* c~ the full left→right mirror set — modified + left-only + right-only).
 - Filter groups toggleable from the transient menu.
 - Content filters applied consistently to the scan, identical-file merge, inline/quick diffs and patch export: ignore whitespace (~i~ cycles off → amount → all), line endings (~v L~, CRLF vs LF), blank lines (~v B~), case (~v C~, directory mode only) and a regexp of lines to ignore (~v R~; git mode uses the subset ~git diff~ supports).
-- Org-mode-style subtree cycling: ~TAB~ cycles the directory at point (FOLDED → DIRS → SUBTREE).  On a file, ~TAB~ instead peeks an inline diff underneath the row (Magit-style), expandable and collapsible without leaving the tree; collapsing from inside the peek returns point to the file's name.  The words that actually changed inside modified lines are highlighted like ~diff-refine-hunk~ (tune or disable with ~emeld-inline-diff-refine-max-spots~).  With the peek open, ~a~ applies the change block at point to the other file (~C-u a~ reverses the direction) — Meld-style block copying, undoable with ~u~.
+- Org-mode-style subtree cycling: ~TAB~ cycles the directory at point (FOLDED → DIRS → SUBTREE).  On a file, ~TAB~ or ~SPC~ instead peeks an inline diff underneath the row (Magit-style), expandable and collapsible without leaving the tree; collapsing from inside the peek returns point to the file's name.  The words that actually changed inside modified lines are highlighted like ~diff-refine-hunk~ (tune or disable with ~emeld-inline-diff-refine-max-spots~).  With the peek open, ~a~ applies the change block at point to the other file (~C-u a~ reverses the direction) — Meld-style block copying, undoable with ~u~.
 - File copying between directories (~C~), via rsync when available — asynchronous and delta-efficient, with an optional exact-mirror (~--delete~) mode toggled with ~R~.
-- Recursive ~diff~ buffers for the directory at point (~d~; at the top level this covers the whole root), and a non-intrusive preview (~=~/~SPC~) that diffs/opens the node at point while keeping point in the tree.
+- Recursive ~diff~ buffers for the directory at point (~d~; at the top level this covers the whole root), a non-intrusive preview (~=~) that diffs/opens the node at point in another window while keeping point in the tree, and inline expansion (~SPC~) that peeks a file's diff under its row.
 - Export changes as a unified-diff patch (~P~).
 - Recent comparisons: every comparison is remembered, and the list persists across sessions so it can be re-run from ~M-x emeld-recent~ (or ~r~ in the transient Compare menu).
 - Marked directories: flag a directory as comparison side A while browsing Dired (a plain command, no default key bindings), then compare it against the directory you are browsing.
@@ -85,7 +85,7 @@ From inside a git work tree, run ~M-x emeld-git-diff~ (or ~G~ in the transient m
 
 The result is the same side-by-side tree, showing the hierarchy of added, deleted and modified files between the two revisions (renames appear as a deleted old path plus an added new path).  Because the content lives in git history rather than on disk:
 
-- ~RET~ / ~f~ opens a file at its revision (via ~git show~; the working-tree side opens the real file), ~e~ Ediffs the two revisions, ~=~ / ~SPC~ / ~d~ show a ~git diff~, and ~TAB~ peeks an inline diff of a file underneath its row.
+- ~RET~ / ~f~ opens a file at its revision (via ~git show~; the working-tree side opens the real file), ~e~ Ediffs the two revisions, ~=~ / ~d~ show a ~git diff~ in another window, and ~TAB~ / ~SPC~ peek an inline diff of a file underneath its row.
 - ~S~ (show Same) lists the left revision and merges in every unchanged file.
 - A foldable commit-context block sits between the revision header and the tree, in two columns aligned to the panes (left/old commit under the left header, right/new under the right): each shows its short SHA and subject, and ~c~ (or ~RET~ on the block) unfolds the author, date+time and full message.
 - Header ~RET~ re-selects a revision for that side; ~W~ swaps the two revisions; ~G~ re-scans.
@@ -179,7 +179,7 @@ Top-level row 3 is ~Essential commands~ :: copy (~C~), mark (~m~), hop tree (~o~
 - ~Act — Filter~ (~F~) :: Toggle filter groups on/off (~ca~, ~cb~, ... ~[x]~/~[ ]~ checkmarks), edit ~.dir-locals.el~ (~E~), or add the node at point as a filter (~&~).
 - ~Inspect — View~ (~v~) :: Toggle what is displayed — tree-lines (~t~), tree density (~z~ cycles compact → extreme → wide), ~.gitignore~ respect (~I~), content filters — whitespace (~i~ cycles off → amount → all), line endings (~L~, CRLF vs LF), blank lines (~B~), case (~C~, directory mode only; ~git diff~ has no equivalent) and a regexp of ignorable lines (~R~ prompts, empty input clears) — narrowing (~N~, regexp; empty widens) — commit message (~c~, git mode only), file size/mtime tags (~f~), session hide (~C-k~ hide node at point, ~C-u C-k~ unhides all), reset tree view (~r~) — pane resize (~<~/~>~) and indent (~{~/~}~).
 - ~Inspect — Mark~ (~r~) :: Mark/unmark the file on the current side (~m~/~u~); bulk-mark by status — modified (~* m~), left-only (~* l~), the full left→right mirror set (~* c~ — modified + left-only + right-only); ~U~ unmark all.
-- ~Inspect — Open~ (~O~) :: ~e~ ediff, ~=~/~SPC~ preview without leaving the tree (soft diff a modified file, show a new/one-sided one, fold a directory), ~TAB~ peek inline diff, ~o~ hop to other tree; ~A~/~B~ jump to dired on the left/right side, ~w~ copy path.
+- ~Inspect — Open~ (~O~) :: ~e~ ediff, ~=~ preview without leaving the tree (soft diff a modified file, show a new/one-sided one, fold a directory), ~SPC~/~TAB~ inline peek a file (and ~SPC~ fold a directory), ~o~ hop to other tree; ~A~/~B~ jump to dired on the left/right side, ~w~ copy path.
 
 Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-menu keys (~d~ ~T~ ~h~ ~s~ ~F~ ~v~ ~r~ ~O~) open their menu from the tree, and everything inside stays one more keystroke away (e.g. ~h d~ to diff a directory) — so the hierarchy stays discoverable without losing keyboard access.
 
@@ -205,7 +205,7 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | D         | Delete node at point on current side (ignores marks) |
 | P         | Format as patch (unified diff)                    |
 | w         | Copy filename (C-u w for full path)               |
-| SPC       | Preview (point stays in tree): fold (Dir), soft diff (modified), show file (new) |
+| SPC       | Inline expand (point stays in tree): peek diff (File), expand/collapse (Dir) |
 | o         | Jump to the other side                            |
 | O         | Open sub-menu (ediff, preview, dired)             |
 | T         | Git sub-menu (revisions, history)               |

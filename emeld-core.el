@@ -2835,7 +2835,7 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "c")   #'emeld-git-toggle-commit-message)
     (define-key map (kbd ",")   #'emeld-git-history-older)
     (define-key map (kbd ".")   #'emeld-git-history-newer)
-    (define-key map (kbd "SPC") #'emeld-soft-diff)
+    (define-key map (kbd "SPC") #'emeld-inline-expand)
     (define-key map (kbd "m")   #'emeld-mark)
     (define-key map (kbd "u")   #'emeld-unmark)
     (define-key map (kbd "U")   #'emeld-unmark-all)
@@ -3825,7 +3825,7 @@ resolved against the repo's working tree."
   (emeld--dired-side nil))
 
 (defun emeld-soft-diff ()
-  "Contextual \"just act\" command for SPC (and `=').
+  "Contextual \"just act\" command for `='.
 Do the obvious thing for the node at point:
 
 - on a directory, toggle its expansion;
@@ -3836,8 +3836,9 @@ Do the obvious thing for the node at point:
 Unlike \\[emeld-action], this is a preview: the diff or file is only
 displayed, never selected, so point stays in the tree buffer.  Combined
 with \\[emeld-next-line]/\\[emeld-previous-line] to step and
-\\[emeld-jump-other-side] to switch sides, SPC lets you walk the tree and
-preview each node without leaving it."
+\\[emeld-jump-other-side] to switch sides, `=' lets you walk the tree and
+preview each node without leaving it.  Use \\[emeld-inline-expand] (SPC)
+to keep the preview inside the tree instead."
   (interactive)
   (let ((node (get-text-property (point) 'emeld-node)))
     (if (not node)
@@ -3848,7 +3849,7 @@ preview each node without leaving it."
             (emeld--git-soft-diff node)
         (let ((left (emeld-node-left-path node))
               (right (emeld-node-right-path node)))
-          ;; Display, never select: keep the tree window current so SPC can
+          ;; Display, never select: keep the tree window current so `=' can
           ;; preview successive nodes.  `diff' already uses `display-buffer';
           ;; the file branch uses `find-file-noselect' + `display-buffer'
           ;; instead of `find-file-other-window' for the same reason, and the
@@ -4112,6 +4113,18 @@ directory or an identical file."
             (message "Nothing to preview (identical?)")
           (setf (emeld-node-inline-diff node) lines)
           (emeld--render-and-snap node on-right)))))))
+
+(defun emeld-inline-expand ()
+  "Expand the node at point inline, keeping point in the tree.
+On a file, toggle the same inline diff peek as
+\\[emeld-toggle-inline-diff].  On a directory, toggle its expansion like
+\\[emeld-toggle-expand]."
+  (interactive)
+  (let ((node (get-text-property (point) 'emeld-node)))
+    (cond
+     ((null node) (message "No node at point"))
+     ((emeld-node-is-dir node) (emeld-toggle-expand))
+     (t (emeld-toggle-inline-diff)))))
 
 (defun emeld--inline-diff-hunk-at (lines index)
   "Return (BEG . END) line indices of the `@@' hunk in LINES containing INDEX.
@@ -6433,7 +6446,8 @@ node — see `emeld--node-relpath' for the equivalent slow form."
   "Open, preview, or jump."
   [["Open"
     ("e"   "ediff"              emeld-ediff)
-    ("="   "diff / open / fold (SPC)" emeld-soft-diff)
+    ("="   "diff / open / fold" emeld-soft-diff)
+    ("SPC" "inline peek / fold" emeld-inline-expand :transient t)
     ("TAB" "peek inline diff (file)" emeld-toggle-inline-diff :transient t)
     ("o" "hop to other tree" emeld-jump-other-side :transient t)]
    ["Dired"

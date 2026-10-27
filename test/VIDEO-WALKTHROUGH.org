@@ -37,14 +37,14 @@ Emacs theme (load-theme 'doom-lantern t)
 
 * 4. Peek and word-level refinement
 
-- ~TAB~ on a modified file peeks an inline diff underneath the row.
-- ~TAB~ again collapses the peek.
+- ~TAB~ or ~SPC~ on a modified file peeks an inline diff underneath the row.
+- ~TAB~ or ~SPC~ again collapses the peek.
 - Watch: the changed words inside modified lines are highlighted.
 - Watch: the peek expands and collapses without leaving the tree.
 
 * 5. Change inspection through ediff/diff-mode
 
-- ~SPC~ view diff in separate buffer
+- ~=~ view diff in separate buffer
 - ~e~ view ediff and hunk copy where required
 
 * 6. Hunk copy and undo

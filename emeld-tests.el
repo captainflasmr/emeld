@@ -1112,6 +1112,55 @@ rows' padding, so the callback must re-render and refresh
       (should (eq gone (emeld--current-node)))
       (should (looking-at-p "deleted\\.txt")))))
 
+(ert-deftest emeld-inline-expand-command ()
+  "`emeld-inline-expand' peeks files and toggles directories."
+  (should (eq (lookup-key emeld-mode-map (kbd "SPC")) #'emeld-inline-expand))
+  (let ((left (make-temp-file "emeld-inline-left-" t))
+        (right (make-temp-file "emeld-inline-right-" t)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "mod.txt" left)
+            (insert "old\n"))
+          (with-temp-file (expand-file-name "mod.txt" right)
+            (insert "new\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+                   (dir (emeld-node-create :name "sub" :parent root :is-dir t
+                                           :expanded t :diff-status 'different))
+                   (file (emeld-node-create
+                          :name "mod.txt" :parent root
+                          :left-path (expand-file-name "mod.txt" left)
+                          :right-path (expand-file-name "mod.txt" right)
+                          :diff-status 'different)))
+              (setf (emeld-node-children root) (list dir file)
+                    emeld--root-node root)
+              (emeld--render)
+              ;; On a file, SPC opens and closes the inline diff peek.
+              (goto-char (emeld--jump-row file))
+              (emeld-inline-expand)
+              (should (emeld-node-inline-diff file))
+              (emeld-inline-expand)
+              (should-not (emeld-node-inline-diff file))
+              ;; On a directory, SPC still toggles expansion.
+              (goto-char (emeld--jump-row dir))
+              (emeld-inline-expand)
+              (should-not (emeld-node-expanded dir))
+              (emeld-inline-expand)
+              (should (emeld-node-expanded dir)))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
 (ert-deftest emeld-render-reanchors-tab-bar-markers ()
   "A render keeps tab-bar history point markers on their node rows."
   (require 'tab-bar)
