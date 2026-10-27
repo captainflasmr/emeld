@@ -32,6 +32,7 @@ Emacs theme (load-theme 'doom-lantern t)
 
 - ~M-n~ jumps to the next changed file.
 - ~M-p~ jumps to the previous changed file.
+- ~M-N~ / ~M-P~ step through the hunks of the changed files, opening peeks as needed.
 - ~o~ to hop trees
 
 * 4. Peek and word-level refinement
