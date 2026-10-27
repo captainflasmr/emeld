@@ -47,11 +47,12 @@ Emacs theme (load-theme 'doom-lantern t)
 - ~=~ view diff in separate buffer
 - ~e~ view ediff and hunk copy where required
 
-* 6. Hunk copy and undo
+* 6. Hunk / file copy and undo
 
 - ~TAB~ opens the inline diff.
 - Point inside a hunk.
-- ~a~ applies that change block to the other file.
+- ~a~ applies that change block left→right; ~b~ right→left.
+- On a file row, ~a~/~b~ copy the whole file in that direction.
 - ~u~ undoes the last copy.
 
 * 7. Content filters

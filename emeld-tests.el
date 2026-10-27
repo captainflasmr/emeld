@@ -1802,6 +1802,90 @@ Comparing from another dired buffer pairs it with that directory."
       (delete-directory left t)
       (delete-directory right t))))
 
+(ert-deftest emeld-copy-file-directional ()
+  "`a' copies left→right and `b' right→left, leaving marks untouched."
+  (should (eq (lookup-key emeld-mode-map (kbd "a")) #'emeld-copy-left-to-right))
+  (should (eq (lookup-key emeld-mode-map (kbd "b")) #'emeld-copy-right-to-left))
+  (let* ((left (make-temp-file "emeld-aL" t))
+         (right (make-temp-file "emeld-aR" t))
+         (lf (expand-file-name "f.txt" left))
+         (rf (expand-file-name "f.txt" right))
+         (nf (expand-file-name "new.txt" left)))
+    (unwind-protect
+        (progn
+          (with-temp-file lf (insert "left\n"))
+          (with-temp-file rf (insert "right\n"))
+          (with-temp-file nf (insert "created\n"))
+          (with-temp-buffer
+            (setq-local emeld--git-mode nil
+                        emeld-copy-method 'builtin
+                        emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--op-log nil
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t)
+            (let* ((root (emeld-node-create :name "" :is-dir t :expanded t))
+                   (node (emeld-node-create :name "f.txt" :parent root
+                                            :left-path lf :right-path rf
+                                            :diff-status 'different))
+                   (new (emeld-node-create :name "new.txt" :parent root
+                                           :left-path nf
+                                           :diff-status 'left-only)))
+              (setf (emeld-node-children root) (list node new)
+                    (emeld-node-inline-diff new)
+                    (list "--- a/new.txt" "+++ b/new.txt"
+                          "@@ -0,0 +1 @@" "+created")
+                    emeld--root-node root)
+              (emeld--render)
+              ;; A one-sided file's peek has no hunk: a copies it whole.
+              (goto-char (emeld--inline-diff-line-pos new 3))
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-copy-left-to-right))
+              (while (timerp emeld--copy-timer)
+                (timer-event-handler emeld--copy-timer))
+              (should (equal "created\n"
+                             (with-temp-buffer
+                               (insert-file-contents (expand-file-name "new.txt" right))
+                               (buffer-string))))
+              (should-not (emeld-node-inline-diff new))
+              (emeld--set-mark "f.txt" 'left t)
+              ;; a: left → right, overwriting the right file.
+              (goto-char (emeld--jump-row node))
+              (emeld--move-to-node-name nil)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-copy-left-to-right))
+              (while (timerp emeld--copy-timer)
+                (timer-event-handler emeld--copy-timer))
+              (should (equal "left\n"
+                             (with-temp-buffer
+                               (insert-file-contents rf)
+                               (buffer-string))))
+              (should (emeld--marked-side-p "f.txt" 'left))
+              (should (eq 'copy (plist-get (car emeld--op-log) :type)))
+              ;; b: right → left.
+              (with-temp-file rf (insert "new right\n"))
+              (setf (emeld-node-diff-status node) 'different)
+              (emeld--render)
+              (goto-char (emeld--jump-row node))
+              (emeld--move-to-node-name nil)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-copy-right-to-left))
+              (while (timerp emeld--copy-timer)
+                (timer-event-handler emeld--copy-timer))
+              (should (equal "new right\n"
+                             (with-temp-buffer
+                               (insert-file-contents lf)
+                               (buffer-string))))
+              (should (emeld--marked-side-p "f.txt" 'left)))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
 (ert-deftest emeld-copy-tree-step-matches-copy-directory ()
   "The chunked walker reproduces `copy-directory' content, modes and links."
   (let* ((root (make-temp-file "emeld-ct" t))
@@ -2511,7 +2595,7 @@ re-checks with `--numstat' and drops the empty ones."
               (search-forward "-TWO")
               (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
                         ((symbol-function 'emeld--render) (lambda () nil)))
-                (emeld-copy-hunk))
+                (emeld-copy-left-to-right))
               (should (equal "one\ntwo\nthree\n"
                              (with-temp-buffer
                                (insert-file-contents rf)

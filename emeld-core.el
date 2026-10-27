@@ -2827,7 +2827,8 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "o")   #'emeld-jump-other-side)
     (define-key map (kbd "P")   #'emeld-format-patch)
     (define-key map (kbd "C")   #'emeld-copy)
-    (define-key map (kbd "a")   #'emeld-copy-hunk)
+    (define-key map (kbd "a")   #'emeld-copy-left-to-right)
+    (define-key map (kbd "b")   #'emeld-copy-right-to-left)
     (define-key map (kbd "w")   #'emeld-copy-path-at-point)
     (define-key map (kbd "x")   #'emeld-delete)
     (define-key map (kbd "D")   #'emeld-delete-at-point)
@@ -4082,9 +4083,9 @@ again to collapse.  Collapsing from inside the peek returns point to the
 file's name (the left name for a modified or left-only file, the right
 name for a right-only one).  Changed words within modified lines are
 highlighted like `diff-refine-hunk' (see
-`emeld-inline-diff-refine-max-spots').  With the peek open,
-\\[emeld-copy-hunk] applies the change block at point to the other file
-(a prefix argument reverses the direction).  Reports a message on a
+`emeld-inline-diff-refine-max-spots').  With a modified file's peek
+open, \\[emeld-copy-left-to-right] / \\[emeld-copy-right-to-left] apply
+the change block at point in that direction.  Reports a message on a
 directory or an identical file."
   (interactive)
   (let ((node (get-text-property (point) 'emeld-node)))
@@ -4267,7 +4268,7 @@ file's coding system.  The applied block is logged for
 `emeld-undo-last-op', and the file's status and open peek are updated
 in place (the row drops out once nothing differs).  Needs a modified
 file in a directory comparison; one-sided files are whole-file copies
-\(\\[emeld-copy])."
+\(\\[emeld-copy-left-to-right] / \\[emeld-copy-right-to-left])."
   (interactive "P")
   (when emeld--git-mode
     (user-error "Hunk copy is not available when comparing git revisions"))
@@ -4881,7 +4882,10 @@ ancestors are then recomputed.  Mutates the tree without rendering."
             (emeld-node-diff-status node)
             (cond ((and left-exists right-exists) 'same)
                   (left-exists 'left-only)
-                  (t 'right-only)))))
+                  (t 'right-only))
+            ;; A whole-file copy makes an open peek stale; drop it so a
+            ;; later render cannot show the pre-copy diff.
+            (emeld-node-inline-diff node) nil)))
     (emeld--recompute-ancestors node)))
 
 (defun emeld--update-after-copy (rels)
@@ -4905,15 +4909,16 @@ located in the tree."
   (or (and emeld--copy-proc (process-live-p emeld--copy-proc))
       (timerp emeld--copy-timer)))
 
-(defun emeld--copy-async (jobs rels mirror)
+(defun emeld--copy-async (jobs rels mirror &optional keep-marks)
   "Copy JOBS via rsync, one at a time, asynchronously.
 JOBS is a list of (SOURCE . DEST-ROOT).  RELS are the relative paths the
 overall sync touched (copies and any deletions already performed); on
 completion only those nodes are updated in place (`emeld--update-after-copy'),
-marks are cleared and a summary is reported.  MIRROR non-nil records that
-destination-only files may have been pruned (not restorable by undo).
-Successful copies are pushed to `emeld--op-log' for `emeld-undo-last-op'.
-rsync output is logged to the hidden buffer ` *emeld-rsync*'."
+the marks are cleared unless KEEP-MARKS is non-nil, and a summary is
+reported.  MIRROR non-nil records that destination-only files may have
+been pruned (not restorable by undo).  Successful copies are pushed to
+`emeld--op-log' for `emeld-undo-last-op'.  rsync output is logged to the
+hidden buffer ` *emeld-rsync*'."
   (when (emeld--copy-busy-p)
     (user-error "A copy is already in progress"))
   (let* ((buf (current-buffer))
@@ -4930,7 +4935,7 @@ rsync output is logged to the hidden buffer ` *emeld-rsync*'."
              ((null remaining)
               (with-current-buffer buf
                 (setq emeld--copy-proc nil)
-                (clrhash emeld--marked-paths)
+                (unless keep-marks (clrhash emeld--marked-paths))
                 (emeld--update-after-copy rels))
               (message "Copied %d/%d node(s) via rsync%s" count total
                        (if (> errors 0)
@@ -4975,7 +4980,7 @@ rsync output is logged to the hidden buffer ` *emeld-rsync*'."
     (message "Copying %d node(s) via rsync..." total)
     (funcall run-next jobs)))
 
-(defun emeld--copy-builtin-async (jobs rels)
+(defun emeld--copy-builtin-async (jobs rels &optional keep-marks)
   "Copy JOBS with the built-in copy, one step at a time, asynchronously.
 The fallback used when rsync is unavailable.  File nodes are copied by
 `emeld--copy-one' in a single step; directory nodes are walked entry by
@@ -4986,9 +4991,9 @@ zero-delay timer; cancelling `emeld--copy-timer' — which
 `emeld--stop-scan' does for a rescan or a buffer kill — aborts the
 chain.  RELS are the relative paths the overall sync touched; on
 completion only those nodes are updated in place
-\(`emeld--update-after-copy'), marks are cleared and a summary is
-reported.  Successful copies are pushed to `emeld--op-log' for
-`emeld-undo-last-op'."
+\(`emeld--update-after-copy'), the marks are cleared unless KEEP-MARKS
+is non-nil, and a summary is reported.  Successful copies are pushed to
+`emeld--op-log' for `emeld-undo-last-op'."
   (when (emeld--copy-busy-p)
     (user-error "A copy is already in progress"))
   (let* ((buf (current-buffer))
@@ -5005,7 +5010,7 @@ reported.  Successful copies are pushed to `emeld--op-log' for
              ((null remaining)
               (with-current-buffer buf
                 (setq emeld--copy-timer nil)
-                (clrhash emeld--marked-paths)
+                (unless keep-marks (clrhash emeld--marked-paths))
                 (emeld--update-after-copy rels))
               (message "Copied %d/%d node(s) using the built-in copy%s" count total
                        (if (> errors 0)
@@ -5191,6 +5196,85 @@ state without the whole tree flashing (see `emeld--update-after-copy')."
        (t (clrhash emeld--marked-paths)
           (emeld--update-after-copy rels)
           (message "Deleted %d node(s) to sync" nd))))))
+
+(defun emeld--copy-file-direction (from-side)
+  "Copy the file at point from FROM-SIDE (`left' or `right') to the other side.
+Prompts, then uses the same asynchronous copy path and undo log as
+`emeld-copy'; unlike `emeld-copy' this copies exactly one file and leaves
+any marks intact.  Directories and git-mode comparisons are refused."
+  (when emeld--git-mode
+    (user-error "Copy is not available when comparing git revisions"))
+  (when (and (eq emeld-copy-method 'rsync)
+             (not (executable-find emeld-rsync-command)))
+    (user-error "`emeld-copy-method' is `rsync' but %s is not on `exec-path'"
+                emeld-rsync-command))
+  (let ((node (get-text-property (point) 'emeld-node)))
+    (cond
+     ((null node)
+      (user-error "No node at point"))
+     ((emeld-node-is-dir node)
+      (user-error "Whole-file copy needs a file; use %s to sync directories"
+                  (substitute-command-keys "\\[emeld-copy]")))
+     (t
+      (let* ((to-side (if (eq from-side 'left) 'right 'left))
+             (source (if (eq from-side 'left)
+                         (emeld-node-left-path node)
+                       (emeld-node-right-path node)))
+             (dest (if (eq from-side 'left)
+                       (emeld-node-right-path node)
+                     (emeld-node-left-path node)))
+             (dest-root (if (eq from-side 'left)
+                            emeld--right-root
+                          emeld--left-root))
+             (name (emeld-node-name node)))
+        (unless source
+          (user-error "No file on the %s side of %s" from-side name))
+        (when (emeld--copy-busy-p)
+          (user-error "A copy is already in progress"))
+        (when (yes-or-no-p
+               (if dest
+                   (format "Overwrite the %s file %s with the %s version? "
+                           to-side name from-side)
+                 (format "Copy %s from %s to %s? " name from-side to-side)))
+          (let ((rel (emeld--rel-from-abs source))
+                (job (cons source dest-root)))
+            (if (emeld--copy-use-rsync-p)
+                (emeld--copy-async (list job) (list rel) nil t)
+              (emeld--copy-builtin-async (list job) (list rel) t)))))))))
+
+(defun emeld--copy-node-at-point (from-side)
+  "Copy the node at point from FROM-SIDE.
+On a line of a modified file's inline-diff peek apply only the change
+block containing point; elsewhere (including a one-sided file's peek)
+copy the whole file."
+  (let ((node (get-text-property (point) 'emeld-node))
+        (index (get-text-property (point) 'emeld-inline-diff-index)))
+    (cond
+     ((null node)
+      (user-error "No node at point"))
+     ;; A one-sided file's peek has no hunk to apply; its whole file is the
+     ;; useful unit, so fall through to the directional copy.
+     ((and index (not (emeld-node-is-dir node))
+           (eq (emeld-node-diff-status node) 'different))
+      (emeld-copy-hunk (eq from-side 'right)))
+     (t
+      (emeld--copy-file-direction from-side)))))
+
+(defun emeld-copy-left-to-right (&optional reverse)
+  "Copy the file at point from left to right, Ediff-style.
+On a file row copy the whole left file over the right one; on a line of
+an inline-diff peek apply only the change block at point.  With a prefix
+argument (REVERSE) copy right to left instead."
+  (interactive "P")
+  (emeld--copy-node-at-point (if reverse 'right 'left)))
+
+(defun emeld-copy-right-to-left (&optional reverse)
+  "Copy the file at point from right to left, Ediff-style.
+On a file row copy the whole right file over the left one; on a line of
+an inline-diff peek apply only the change block at point.  With a prefix
+argument (REVERSE) copy left to right instead."
+  (interactive "P")
+  (emeld--copy-node-at-point (if reverse 'left 'right)))
 
 (defvar-local emeld--op-log nil
   "Stack of undoable file operations in this comparison (newest first).
@@ -6379,7 +6463,8 @@ node — see `emeld--node-relpath' for the equivalent slow form."
           (format "sync to other side (copy/delete via %s)"
                   (if (emeld--copy-use-rsync-p) "rsync" "built-in copy")))
     emeld-copy)
-   ("a" "apply change block at point (peek; C-u: reverse)" emeld-copy-hunk)
+   ("a" "copy file left→right (peek: hunk; C-u: reverse)" emeld-copy-left-to-right)
+   ("b" "copy file right→left (peek: hunk)" emeld-copy-right-to-left)
    ("R" (lambda () (if emeld-copy-mirror "[x] mirror copy (--delete)" "[ ] mirror copy (--delete)"))
     (lambda () (interactive) (emeld-toggle-mirror)) :transient t)
    ("x"   "delete marked/at point" emeld-delete)
