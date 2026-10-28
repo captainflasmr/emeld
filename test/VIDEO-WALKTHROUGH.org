@@ -28,11 +28,11 @@ Emacs theme (load-theme 'doom-lantern t)
 - ~N~ toggles new files.
 - ~M~ toggles modified files.
 
-* 3. Change navigation
+* 3. Change/hunk navigation
 
-- ~M-n~ jumps to the next changed file.
-- ~M-p~ jumps to the previous changed file.
-- ~M-N~ / ~M-P~ step through the hunks of the changed files, opening peeks as needed.
+- ~n~ jumps to the next changed file; ~p~ to the previous one.
+- With a file's inline diff open, ~n~ / ~p~ step through its hunks; at the last hunk ~n~ continues to the next changed file, and at the first hunk ~p~ returns to the file row.
+- ~TAB~ or ~SPC~ opens or closes a peek; ~C-n~ / ~C-p~ move by ordinary lines.
 - ~o~ to hop trees
 
 * 4. Peek and word-level refinement

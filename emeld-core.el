@@ -2818,13 +2818,9 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "k")   #'emeld-stop-scan)
     (define-key map (kbd "R")   #'emeld-toggle-mirror)
     (define-key map (kbd "W")   #'emeld-swap-panes)
-    (define-key map (kbd "n")   #'emeld-next-line)
-    (define-key map (kbd "p")   #'emeld-previous-line)
+    (define-key map (kbd "n")   #'emeld-next-section)
+    (define-key map (kbd "p")   #'emeld-previous-section)
     (define-key map (kbd "j")   #'emeld-jump-to-file)
-    (define-key map (kbd "M-n") #'emeld-next-change)
-    (define-key map (kbd "M-p") #'emeld-previous-change)
-    (define-key map (kbd "M-N") #'emeld-next-hunk)
-    (define-key map (kbd "M-P") #'emeld-previous-hunk)
     (define-key map (kbd "o")   #'emeld-jump-other-side)
     (define-key map (kbd "P")   #'emeld-format-patch)
     (define-key map (kbd "C")   #'emeld-copy)
@@ -3079,8 +3075,8 @@ after point.  Returns nil when no changed file row follows."
 
 (defun emeld--change-move (dir count)
   "Move to the next changed file row in direction DIR, COUNT times.
-Aligns to the node name on the side point starts on, like
-`emeld-next-line'.  Echoes a note when fewer than COUNT changes remain."
+Keeps point on the side it starts on.  Echoes a note when fewer than
+COUNT changes remain."
   (let* ((width (emeld--effective-column-width))
          (on-right (>= (current-column) width))
          (n (max 1 (or count 1)))
@@ -3983,7 +3979,7 @@ Do the obvious thing for the node at point:
 
 Unlike \\[emeld-action], this is a preview: the diff or file is only
 displayed, never selected, so point stays in the tree buffer.  Combined
-with \\[emeld-next-line]/\\[emeld-previous-line] to step and
+with \\[next-line]/\\[previous-line] to step and
 \\[emeld-jump-other-side] to switch sides, `=' lets you walk the tree and
 preview each node without leaving it.  Use \\[emeld-inline-expand] (SPC)
 to keep the preview inside the tree instead."
@@ -4614,6 +4610,92 @@ See `emeld-next-hunk' for what a hunk is, how closed peeks are opened
 and COUNT."
   (interactive "p")
   (emeld--hunk-move-many -1 count))
+
+(defun emeld--next-section-row (dir)
+  "Return (KIND . POS) of the next changed-file or hunk section in DIR.
+KIND is `file' for a changed file row or `hunk' for a `@@' header of an
+open inline diff.  DIR is 1 or -1; the search starts on the following
+line.  Directory rows, identical files, inline-diff body lines and closed
+peeks are skipped."
+  (save-excursion
+    (beginning-of-line)
+    (let ((hunk-cache (make-hash-table :test #'eq))
+          found)
+      (while (and (not found)
+                  (if (> dir 0)
+                      (< (point) (point-max))
+                    (> (point) (point-min))))
+        (forward-line dir)
+        (let* ((bol (line-beginning-position))
+               (node (get-text-property bol 'emeld-node))
+               (index (get-text-property bol 'emeld-inline-diff-index))
+               (hunk-line (and node index
+                               (save-excursion
+                                 (goto-char bol)
+                                 (search-forward "@@" (line-end-position) t)))))
+          (cond
+           ((emeld--changed-row-at-line-p)
+            (setq found (cons 'file bol)))
+           (hunk-line
+            (let ((starts (gethash node hunk-cache 'unset)))
+              (when (eq starts 'unset)
+                (setq starts (emeld--inline-diff-hunk-starts
+                              (emeld-node-inline-diff node)))
+                (puthash node starts hunk-cache))
+              (when (memq index starts)
+                (setq found (cons 'hunk bol))))))))
+      found)))
+
+(defun emeld--section-step (dir)
+  "Move to the next (DIR 1) or previous (DIR -1) visible section.
+Sections are changed file rows and the `@@' headers of open inline diffs.
+Return non-nil when point moved."
+  (let* ((from-hunk (get-text-property (point) 'emeld-inline-diff-index))
+         (on-right (and (not from-hunk)
+                        (>= (current-column) (emeld--effective-column-width))))
+         (target (emeld--next-section-row dir)))
+    (when target
+      (goto-char (cdr target))
+      (if (eq (car target) 'hunk)
+          (progn
+            (when (search-forward "@@" (line-end-position) t)
+              (goto-char (match-beginning 0))))
+        (let ((node (get-text-property (point) 'emeld-node)))
+          (emeld--move-to-node-name
+           (if from-hunk
+               (null (emeld-node-left-path node))
+             on-right))))
+      t)))
+
+(defun emeld--section-move (dir count)
+  "Move DIR-wise through COUNT changed-file/hunk sections."
+  (let ((n (max 1 (or count 1)))
+        (moved 0))
+    (dotimes (_ n)
+      (when (emeld--section-step dir)
+        (cl-incf moved)))
+    (unless (= moved n)
+      (message "No more changes"))
+    moved))
+
+(defun emeld-next-section (&optional count)
+  "Move to the next changed file or hunk of an open inline diff.
+Changed files are modified, left-only and right-only files; directory
+rows, identical files and inline-diff body lines are skipped.  A file's
+`@@' hunk headers are stops while its inline diff is open, so
+\\[emeld-next-section] enters the first hunk from the file row and walks
+the hunks before continuing to the next changed file.  Closed peeks are
+not opened; use \\[emeld-inline-expand] or \\[emeld-cycle-subtree] to
+peek.  Use standard Emacs movement for ordinary line movement.  With
+numeric prefix COUNT, move that many sections."
+  (interactive "p")
+  (emeld--section-move 1 count))
+
+(defun emeld-previous-section (&optional count)
+  "Move to the previous changed file or hunk of an open inline diff.
+See `emeld-next-section' for what counts as a section and COUNT."
+  (interactive "p")
+  (emeld--section-move -1 count))
 
 (defun emeld-ediff ()
   "Run Ediff on the file at point, comparing the left and right sides.
@@ -6787,11 +6869,9 @@ pane."
     ("M" (lambda () (if emeld-show-different "[x] modified" "[ ] modified"))
      (lambda () (interactive) (emeld-toggle-show-different)) :transient t)]
    ["Navigate"
-    ("M-n" "next change"     emeld-next-change :transient t)
-    ("M-p" "previous change" emeld-previous-change :transient t)
-    ("M-N" "next hunk"       emeld-next-hunk :transient t)
-    ("M-P" "previous hunk"   emeld-previous-hunk :transient t)
-    ("j" "jump to file…"     emeld-jump-to-file)]]
+    ("n" "next change/hunk"     emeld-next-section :transient t)
+    ("p" "previous change/hunk" emeld-previous-section :transient t)
+    ("j" "jump to file…"        emeld-jump-to-file)]]
   ["Essential commands"
    ("C"   "sync to other side (copy/delete)" emeld-copy)
    ("m"   "mark"            emeld-mark)

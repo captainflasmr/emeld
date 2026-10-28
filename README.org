@@ -26,10 +26,10 @@ Emeld is a simple, side-by-side directory comparison tool for Emacs. It is desig
 - Export changes as a unified-diff patch (~P~).
 - Recent comparisons: every comparison is remembered, and the list persists across sessions so it can be re-run from ~M-x emeld-recent~ (or ~r~ in the transient Compare menu).
 - Marked directories: flag a directory as comparison side A while browsing Dired (a plain command, no default key bindings), then compare it against the directory you are browsing.
-- Side-aware navigation (~n~/~p~) and side-jumping (~o~).
-- Change-oriented movement: ~M-n~/~M-p~ jump to the next/previous changed *file* (numeric prefix to repeat), skipping directory rows, identical files (when shown) and inline-diff preview lines; the header line shows how many changes are displayed.  ~M-N~/~M-P~ step through the `@@` hunks of those files in tree order, opening a closed peek automatically when it has hunks and skipping hunk-less files (e.g. binaries).  ~j~ (~M-x emeld-jump-to-file~) jumps straight to a file by name — completion over every file the filters allow, status marker included — expanding folded folders on the way.
+- Side-aware section navigation (~n~/~p~) and side-jumping (~o~).
+- Change/hunk movement: ~n~/~p~ (~emeld-next-section~/~emeld-previous-section~) move to the next/previous changed *file* (numeric prefix to repeat), skipping directory rows, identical files (when shown) and inline-diff preview lines; the header line shows how many changes are displayed.  When a file's inline diff is open, its `@@` hunks are stops too — ~n~/~p~ step into and through the hunks, then on to the next changed file, and ~p~ from the first hunk returns to the file row.  Closed peeks are not opened; use ~TAB~/~SPC~ to peek.  Standard ~C-n~/~C-p~ remain for ordinary line movement.  ~j~ (~M-x emeld-jump-to-file~) jumps straight to a file by name — completion over every file the filters allow, status marker included — expanding folded folders on the way.
 - Reset view: ~C-c C-r~ (~emeld-reset-view~) restores the starting tree without rescanning — closing every inline-diff peek, clearing session hides and narrowing, re-expanding scanned directories (unscanned depth-limited ones stay folded), collapsing the git commit block, and resetting the layout metrics.  Marks, status toggles and content filters are left alone.
-- Tree narrowing: ~C-x n n~ (~emeld-narrow~) shows only the paths matching a regexp — or a shell-style glob with a prefix argument, following the filter-group rules — keeping every match, its ancestor directories and, for a matched directory, its whole subtree; the ancestors of every match are expanded so it is visible.  ~C-x n w~ (~emeld-widen~), or an empty pattern, restores the full tree.  Session-only (nothing is written to ~.dir-locals.el~), it composes with the status toggles, content filters and ~C-k~ hides, and scopes the header change count, ~M-n~/~M-p~ navigation and ~j~ jump-to-file candidates.
+- Tree narrowing: ~C-x n n~ (~emeld-narrow~) shows only the paths matching a regexp — or a shell-style glob with a prefix argument, following the filter-group rules — keeping every match, its ancestor directories and, for a matched directory, its whole subtree; the ancestors of every match are expanded so it is visible.  ~C-x n w~ (~emeld-widen~), or an empty pattern, restores the full tree.  Session-only (nothing is written to ~.dir-locals.el~), it composes with the status toggles, content filters and ~C-k~ hides, and scopes the header change count, ~n~/~p~ navigation and ~j~ jump-to-file candidates.
 - Depth-limited "shallow" scan for huge trees or slow mounts (SMB/NFS): prefix ~emeld-diff~ with a depth (~C-u 2 M-x emeld-diff~) to scan only the top levels and stop; deeper directories are marked with a dim ~…~ and enumerated on demand by expanding them (~TAB~).
 - Partial rescan: ~C-c C-g~ (~emeld-rescan-subtree~, also Compare → Refresh → ~s~) re-diffs just the file or directory at point.  A directory's subtree is rebuilt in place — preserving point and expansion, refreshing ancestor statuses, and re-listing one-sided directories from the side that exists; a file's content is re-checked, and a file gone from both sides is dropped.  A prefix argument, the root node, or git mode falls back to the full asynchronous ~G~ rescan.
 - Integration with ~ediff~.
@@ -204,7 +204,7 @@ Deletions move the files to trash rather than erasing them outright.  When sever
 
 Magit-style: the top level has three rows — a ~Transient commands~ group with the eight sub-menu entry points, a ~Show~ | ~Navigate~ row pairing the file-kind toggles with change-oriented movement, and an ~Essential commands~ group for the most-used direct actions.  The group keys (~d~ ~T~ ~h~ ~s~ ~F~ ~v~ ~r~ ~O~) also work directly from the tree — pressing one opens its sub-menu without going through ~?~ first.  Pressing ~q~ (or ~C-g~) inside a sub-menu returns to the top level.
 
-Top-level row 2 is ~Show~ | ~Navigate~ :: toggle file kinds — same (~S~), new (~N~), modified (~M~) — beside change and hunk movement — next/previous change (~M-n~/~M-p~), next/previous hunk (~M-N~/~M-P~), jump to file (~j~).
+Top-level row 2 is ~Show~ | ~Navigate~ :: toggle file kinds — same (~S~), new (~N~), modified (~M~) — beside change and hunk movement — next/previous change or hunk (~n~/~p~), jump to file (~j~).
 
 Top-level row 3 is ~Essential commands~ :: copy (~C~), mark (~m~), hop tree (~o~), ediff (~e~), rescan (~G~), undo (~u~).
 
@@ -271,9 +271,7 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | R         | Toggle mirror copy (rsync ~--delete~; shows ~[Mirror]~ in header) |
 | g         | Reset layout (indent + pane split + density) to defaults and redraw |
 | C-c C-r   | Reset tree view (close peeks, unhide, unfold, widen, layout) |
-| n/p       | Navigation (Side-aware)                           |
-| M-n / M-p | Next / previous changed file (skips dirs, same files, previews) |
-| M-N / M-P | Next / previous hunk (opens peeks, crosses files) |
+| n / p     | Next / previous changed file, or hunk of an open inline diff |
 | j         | Jump to a file by name (completion; reveals folded folders) |
 | < / >     | Shrink/grow left pane width                       |
 | { / }     | Decrease/increase tree indent                     |

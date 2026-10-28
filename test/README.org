@@ -57,7 +57,7 @@
   |---+-------+--------------+---------|
   | 1 | Open the comparison and lay out the tree | =M-x emeld-diff= with the two directories; ~t= tree-lines, ~z= density, ~f= file meta | all |
   | 2 | Statuses and display filters | ~S= same, ~N= new, ~M= modified; point at the header legend | =README.md=, =new-file.txt=, =deleted-file.txt=, =modified.txt= |
-  | 3 | Change and hunk navigation | ~M-n= / ~M-p= (numeric prefix repeats; header count); ~M-N= / ~M-P= step hunks | =many/=, =src/= |
+  | 3 | Change and hunk navigation | ~n= / ~p= (numeric prefix repeats; header count); with a peek open, ~n= / ~p= step its hunks | =many/=, =src/= |
   | 4 | Peek and word-level refinement | ~TAB= on a file, ~TAB= again to collapse | =modified.txt=, =src/main.el= |
   | 5 | Hunk / file copy and undo | ~TAB=, point inside a hunk, ~a=/~b= for the direction, or ~a=/~b= on a file row for a whole-file copy; ~u= to undo | =modified.txt=, =multi-hunk.txt=, =duplicate-blocks.txt=, =no-newline.txt= |
   | 6 | Content filters | ~v= then ~i= (whitespace), ~L= (line endings), ~B= (blanks), ~C= (case), ~R= (regexp) | =whitespace.txt=, =crlf.txt=, =blanklines.txt=, =case.txt=, =comments.c= |
