@@ -1424,6 +1424,184 @@ Peek lines are skipped (they carry the file's node property too)."
         (forward-line 1)))
     (nreverse out)))
 
+(defun emeld-test--scan-tree (left right)
+  "Build and return an emeld root node by diffing LEFT and RIGHT.
+The caller must have set the comparison roots and display toggles."
+  (let ((root (emeld-node-create
+               :name "root" :is-dir t :expanded t
+               :left-path (file-name-as-directory left)
+               :right-path (file-name-as-directory right))))
+    (setf (emeld-node-children root)
+          (emeld--entries-to-nodes
+           (emeld--diff-subdir-entries left right) "" root))
+    root))
+
+(ert-deftest emeld-rescan-subtree-directory ()
+  "Rescanning a directory updates that subtree and preserves expansion."
+  (should (eq (lookup-key emeld-mode-map (kbd "C-c C-g"))
+              #'emeld-rescan-subtree))
+  (let ((left (make-temp-file "emeld-rescan-l" t))
+        (right (make-temp-file "emeld-rescan-r" t)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "sub/deep" left) t)
+          (make-directory (expand-file-name "sub/deep" right) t)
+          (with-temp-file (expand-file-name "sub/deep/a.txt" left)
+            (insert "same\n"))
+          (with-temp-file (expand-file-name "sub/deep/a.txt" right)
+            (insert "same\n"))
+          (with-temp-file (expand-file-name "other.txt" left)
+            (insert "left\n"))
+          (with-temp-file (expand-file-name "other.txt" right)
+            (insert "right\n"))
+          (with-temp-file (expand-file-name "outside.txt" left)
+            (insert "same\n"))
+          (with-temp-file (expand-file-name "outside.txt" right)
+            (insert "same\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (let* ((sub (emeld--find-node "sub"))
+                   (deep (emeld--find-node "sub/deep"))
+                   (outside (emeld--find-node "outside.txt")))
+              (setf (emeld-node-expanded deep) nil)
+              (emeld--render)
+              (should (eq 'same (emeld-node-diff-status sub)))
+              (goto-char (emeld--jump-row sub))
+              (with-temp-file (expand-file-name "sub/deep/a.txt" right)
+                (insert "changed\n"))
+              (emeld-rescan-subtree)
+              (should (eq sub (emeld--current-node)))
+              (should (eq 'different (emeld-node-diff-status sub)))
+              (should (eq 'different (emeld-node-diff-status
+                                      (emeld--find-node "sub/deep/a.txt"))))
+              (should-not (emeld-node-expanded (emeld--find-node "sub/deep")))
+              (should (eq outside (emeld--find-node "outside.txt")))
+              (should (eq 'same (emeld-node-diff-status outside))))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-rescan-subtree-file ()
+  "Rescanning a file re-checks its status and removes it when gone."
+  (let ((left (make-temp-file "emeld-rescan-fl" t))
+        (right (make-temp-file "emeld-rescan-fr" t)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "f.txt" left) (insert "same\n"))
+          (with-temp-file (expand-file-name "f.txt" right) (insert "same\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (let ((file (emeld--find-node "f.txt")))
+              (emeld--render)
+              (goto-char (emeld--jump-row file))
+              (with-temp-file (expand-file-name "f.txt" right)
+                (insert "changed\n"))
+              (emeld-rescan-subtree)
+              (should (eq file (emeld--current-node)))
+              (should (eq 'different (emeld-node-diff-status file)))
+              (with-temp-file (expand-file-name "f.txt" right)
+                (insert "same\n"))
+              (emeld-rescan-subtree)
+              (should (eq 'same (emeld-node-diff-status file)))
+              (delete-file (expand-file-name "f.txt" left))
+              (delete-file (expand-file-name "f.txt" right))
+              (emeld-rescan-subtree)
+              (should-not (emeld--find-node "f.txt")))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-rescan-subtree-one-sided-directory ()
+  "A one-sided subtree is re-listed and becomes both-sided when possible."
+  (let ((left (make-temp-file "emeld-rescan-ol" t))
+        (right (make-temp-file "emeld-rescan-or" t)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "only" left) t)
+          (with-temp-file (expand-file-name "only/a.txt" left) (insert "a\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (let ((only (emeld--find-node "only")))
+              (emeld--render)
+              (goto-char (emeld--jump-row only))
+              (with-temp-file (expand-file-name "only/b.txt" left) (insert "b\n"))
+              (delete-file (expand-file-name "only/a.txt" left))
+              (emeld-rescan-subtree)
+              (should (eq only (emeld--current-node)))
+              (should (eq 'left-only (emeld-node-diff-status only)))
+              (should-not (emeld--find-node "only/a.txt"))
+              (should (eq 'left-only (emeld-node-diff-status
+                                      (emeld--find-node "only/b.txt"))))
+              ;; The missing side appears: the same node becomes both-sided.
+              (make-directory (expand-file-name "only" right))
+              (with-temp-file (expand-file-name "only/b.txt" right) (insert "b\n"))
+              (emeld-rescan-subtree)
+              (should (eq 'same (emeld-node-diff-status only)))
+              (should (equal (expand-file-name "only" right)
+                             (emeld-node-right-path only))))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-rescan-subtree-full-fallback ()
+  "Prefix, root, and git mode use the full rescan."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil
+                emeld--root-node (emeld-node-create :name "root"
+                                                    :is-dir t :expanded t))
+    (emeld--render)
+    (goto-char (emeld--jump-row emeld--root-node))
+    (let ((calls 0))
+      (cl-letf (((symbol-function 'emeld-rescan)
+                 (lambda () (cl-incf calls))))
+        (emeld-rescan-subtree '(4))    ; prefix argument
+        (should (= 1 calls))
+        (emeld-rescan-subtree)         ; root node
+        (should (= 2 calls))
+        (setq-local emeld--git-mode t)
+        (emeld-rescan-subtree)         ; git mode
+        (should (= 3 calls))))))
+
 (ert-deftest emeld-narrow-scopes-the-tree ()
   "Narrowing keeps matches and ancestors and scopes counts and candidates."
   (with-temp-buffer

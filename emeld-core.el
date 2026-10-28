@@ -2813,6 +2813,7 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "B")   #'emeld-dired-right)
     (define-key map (kbd "g")   #'emeld-redraw)
     (define-key map (kbd "G")   #'emeld-rescan)
+    (define-key map (kbd "C-c C-g") #'emeld-rescan-subtree)
     (define-key map (kbd "C-c C-r") #'emeld-reset-view)
     (define-key map (kbd "k")   #'emeld-stop-scan)
     (define-key map (kbd "R")   #'emeld-toggle-mirror)
@@ -3598,7 +3599,7 @@ Directories that have newly appeared since — e.g. a subtree revealed by
 toggling `emeld-respect-gitignore' off — keep their default-expanded state,
 so the new content is shown rather than silently folded (matching a first
 scan, where everything starts expanded)."
-  (when emeld--saved-expanded
+  (when (or emeld--saved-expanded emeld--saved-dirs)
     (dolist (child (emeld-node-children node))
       (when (emeld-node-is-dir child)
         (let ((rel (emeld--node-relpath child)))
@@ -3616,6 +3617,23 @@ scan, where everything starts expanded)."
         (setq paths (nconc (emeld--collect-dirs child) paths))))
     paths))
 
+(defun emeld--one-sided-entries (side-path status)
+  "Return recursive (REL-PATH . STATUS) entries under SIDE-PATH.
+REL-PATH is relative to SIDE-PATH.  STATUS is the node status for
+every entry, normally `left-only' or `right-only'."
+  (let ((base-dir (file-name-as-directory (expand-file-name side-path)))
+        (entries nil))
+    (dolist (file (directory-files-recursively side-path "" t))
+      (let* ((abs-file (expand-file-name file))
+             (rel (if (string-prefix-p base-dir abs-file)
+                      (substring abs-file (length base-dir))
+                    abs-file)))
+        (when (string-prefix-p "/" rel)
+          (setq rel (substring rel 1)))
+        (unless (string-empty-p rel)
+          (push (cons rel status) entries))))
+    entries))
+
 (defun emeld--maybe-populate-lazy-dir (node)
   "Populate NODE's children when it is a lazy directory not yet enumerated.
 A one-sided directory is filled by listing the side that exists; a
@@ -3630,22 +3648,8 @@ filled by diffing the subtree.  Return non-nil when NODE was populated."
                (side-path (if (eq status 'left-only)
                               (emeld-node-left-path node)
                             (emeld-node-right-path node)))
-               ;; Strip side-path itself, not the comparison root: entries must be
-               ;; relative to NODE, otherwise the full path-from-root gets nested
-               ;; under NODE producing a duplicated subtree.
-               (base-dir (file-name-as-directory (expand-file-name side-path)))
                (node-rel (emeld--node-relpath node))
-               (sub-files (directory-files-recursively side-path "" t))
-               (entries nil))
-          (dolist (f sub-files)
-            (let* ((abs-f (expand-file-name f))
-                   (rel (if (string-prefix-p base-dir abs-f)
-                            (substring abs-f (length base-dir))
-                          abs-f)))
-              (when (string-prefix-p "/" rel)
-                (setq rel (substring rel 1)))
-              (unless (string-empty-p rel)
-                (push (cons rel status) entries))))
+               (entries (emeld--one-sided-entries side-path status)))
           (setf (emeld-node-children node)
                 (emeld--entries-to-nodes entries node-rel node))
           (setq populated t)))
@@ -3693,6 +3697,149 @@ mark; one that still has unscanned descendants stays `unscanned'."
                       (t 'same))))
         (setf (emeld-node-scanned p) (not any-unscanned)))
       (setq p (emeld-node-parent p)))))
+
+(defun emeld--node-abs-path (node side)
+  "Return NODE's absolute path on SIDE, derived from the comparison root.
+SIDE is `left' or `right'.  Unlike the node's stored path, this also works
+for a side the node currently has no path for, so a rescan can notice that
+the other side has appeared."
+  (let ((root (if (eq side 'left) emeld--left-root emeld--right-root)))
+    (when root
+      (let ((rel (emeld--node-relpath node)))
+        (if (string-empty-p rel)
+            (file-name-as-directory (expand-file-name root))
+          (concat (file-name-as-directory (expand-file-name root)) rel))))))
+
+(defun emeld--rescan-directory-node (node left right)
+  "Re-diff NODE's directory between LEFT and RIGHT, rebuilding its children.
+NODE is a directory node; LEFT and RIGHT are the absolute paths on each
+side, or nil when that side is absent.  At least one must name a directory.
+Expansion is preserved and ancestor statuses are recomputed; the caller
+renders."
+  (let* ((rel (emeld--node-relpath node))
+         (left-dir (and left (file-directory-p left)))
+         (right-dir (and right (file-directory-p right)))
+         (saved (emeld--collect-expanded node))
+         (saved-dirs (emeld--collect-dirs node)))
+    (unless (or left-dir right-dir)
+      (user-error "Directory no longer exists on either side"))
+    (if (and left-dir right-dir)
+        (let ((entries (emeld--diff-subdir-entries left right)))
+          (setf (emeld-node-left-path node) left
+                (emeld-node-right-path node) right
+                (emeld-node-children node)
+                (emeld--entries-to-nodes entries rel node)
+                (emeld-node-scanned node) t
+                (emeld-node-diff-status node)
+                (if (cl-some (lambda (child)
+                               (not (eq (emeld-node-diff-status child) 'same)))
+                             (emeld-node-children node))
+                    'different 'same)))
+      (let* ((status (if left-dir 'left-only 'right-only))
+             (side-path (if left-dir left right))
+             (entries (emeld--one-sided-entries side-path status)))
+        (setf (emeld-node-left-path node) (and left-dir left)
+              (emeld-node-right-path node) (and right-dir right)
+              (emeld-node-children node)
+              (emeld--entries-to-nodes entries rel node)
+              (emeld-node-scanned node) t
+              (emeld-node-diff-status node) status)))
+    (let ((emeld--saved-expanded saved)
+          (emeld--saved-dirs saved-dirs))
+      (emeld--restore-expanded node))
+    (emeld--refresh-ancestor-statuses node)))
+
+(defun emeld--rescan-file-node (node left right)
+  "Re-check NODE's file between LEFT and RIGHT, updating it in place.
+LEFT and RIGHT are the absolute paths on each side, or nil when absent.
+A file that disappeared from both sides is removed from its parent.  An
+open inline diff is recomputed when the files still differ, and dropped
+otherwise.  The caller renders."
+  (let ((left-exists (and left (file-exists-p left)))
+        (right-exists (and right (file-exists-p right))))
+    (when (or (and left-exists (file-directory-p left))
+              (and right-exists (file-directory-p right)))
+      (user-error "Node is no longer a file"))
+    (emeld--invalidate-node-meta node)
+    (cond
+     ((and left-exists right-exists)
+      (let ((same (emeld--file-pair-same-p left right)))
+        (setf (emeld-node-left-path node) left
+              (emeld-node-right-path node) right
+              (emeld-node-diff-status node) (if same 'same 'different))
+        (when (emeld-node-inline-diff node)
+          (setf (emeld-node-inline-diff node)
+                (unless same (emeld--inline-diff-lines node))))))
+     ((or left-exists right-exists)
+      (setf (emeld-node-left-path node) (and left-exists left)
+            (emeld-node-right-path node) (and right-exists right)
+            (emeld-node-diff-status node) (if left-exists 'left-only 'right-only)
+            (emeld-node-inline-diff node) nil))
+     (t
+      (let ((parent (emeld-node-parent node)))
+        (when parent
+          (setf (emeld-node-children parent)
+                (delq node (emeld-node-children parent)))))))
+    (emeld--refresh-ancestor-statuses node)))
+
+(defun emeld-rescan-subtree (&optional arg)
+  "Rescan the file or directory at point.
+On a directory, re-diff only that subtree instead of the whole comparison,
+preserving expansion and point; one-sided directories are re-listed from
+the side that exists.  On a file, re-check its content and status, removing
+it if it disappeared from both sides.
+
+With a prefix ARG, on the root node, or in git mode, fall back to the full
+asynchronous rescan (`emeld-rescan').  A running scan or copy is refused so
+the tree is not mutated underneath it."
+  (interactive "P")
+  (unless emeld--root-node
+    (user-error "No comparison loaded"))
+  (unless emeld--git-mode
+    (emeld--ensure-diff-program))
+  (when (or (memq emeld--status-phase '(running-diff building-tree))
+            (and emeld--scan-process (process-live-p emeld--scan-process)))
+    (user-error "A scan is already running; wait for it or press k to stop it"))
+  (when (emeld--copy-busy-p)
+    (user-error "A copy is in progress; wait for it to finish"))
+  (let ((node (emeld--current-node)))
+    (unless node
+      (user-error "Point is not on a file or directory"))
+    (unless (or emeld--git-mode (and emeld--left-root emeld--right-root))
+      (user-error "Not an Emeld comparison buffer"))
+    ;; A subtree rescanned with identical files hidden omits them from the
+    ;; rebuilt model; force the next "show same" toggle to re-merge.
+    (unless emeld-show-same
+      (setq emeld--cached-full-lines nil))
+    (if (or arg emeld--git-mode (eq node emeld--root-node))
+        (progn
+          (emeld-rescan)
+          (message "Rescanning the whole comparison"))
+      (let* ((left (emeld--node-abs-path node 'left))
+             (right (emeld--node-abs-path node 'right))
+             (left-dir (and left (file-directory-p left)))
+             (right-dir (and right (file-directory-p right))))
+        (cond
+         ((emeld-node-is-dir node)
+          (cond
+           ((or (and left (not left-dir) (file-exists-p left))
+                (and right (not right-dir) (file-exists-p right)))
+            (emeld-rescan)
+            (message "Node type changed; rescanning the whole comparison"))
+           ((or left-dir right-dir)
+            (emeld--rescan-directory-node node left right)
+            (emeld--render)
+            (message "Rescanned subtree %s" (emeld--node-relpath node)))
+           (t
+            (emeld-rescan)
+            (message "Node disappeared; rescanning the whole comparison"))))
+         ((or left-dir right-dir)
+          (emeld-rescan)
+          (message "Node type changed; rescanning the whole comparison"))
+         (t
+          (emeld--rescan-file-node node left right)
+          (emeld--render)
+          (message "Rescanned file %s" (emeld--node-relpath node))))))))
 
 (defun emeld--read-new-root (on-left)
   "Prompt for a new root directory for side ON-LEFT and update the buffer.
@@ -6525,6 +6672,7 @@ pane."
    ["Refresh"
     ("g" "rescan"                emeld-rescan)
     ("G" "rescan"                emeld-rescan)
+    ("s" "rescan subtree"        emeld-rescan-subtree)
     ("k" "stop scan"             emeld-stop-scan)]])
 
 (transient-define-prefix emeld-dispatch-git ()
