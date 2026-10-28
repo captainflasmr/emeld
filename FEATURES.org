@@ -20,15 +20,7 @@ Gaps between emeld and its closest alternatives (Meld and ztree), ordered by use
 
 ** DONE Rescan the directory at point
 
-  Implemented as =emeld-rescan-subtree= (=C-c C-g=; also Compare → Refresh
-  → =s=).  On a directory it re-diffs only that subtree with
-  =emeld--diff-subdir-entries=, rebuilds its children, preserves expansion
-  and point, and refreshes ancestor statuses; one-sided directories are
-  re-listed from the side that exists.  On a file it re-checks content and
-  status and drops the row when it disappeared from both sides.  A prefix
-  argument, the root node, or git mode falls back to the full asynchronous
-  =G= rescan; a running scan or copy is refused so the tree is not mutated
-  underneath it.
+  Implemented as =emeld-rescan-subtree= (=C-c C-g=; also Compare → Refresh → =s=).  On a directory it re-diffs only that subtree with =emeld--diff-subdir-entries=, rebuilds its children, preserves expansion and point, and refreshes ancestor statuses; one-sided directories are re-listed from the side that exists.  On a file it re-checks content and status and drops the row when it disappeared from both sides.  A prefix argument, the root node, or git mode falls back to the full asynchronous =G= rescan; a running scan or copy is refused so the tree is not mutated underneath it.
 
 ** TODO Optional file-permission comparison
 
