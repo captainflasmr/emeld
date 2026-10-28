@@ -40,7 +40,7 @@
 ;; mode keymap/transient; declare those entry points so core compiles alone.
 (declare-function emeld--start-git-diff "emeld-git" (buf))
 (declare-function emeld--build-git-tree "emeld-git" (buf entries))
-(declare-function emeld--insert-git-commit-block "emeld-git" ())
+(declare-function emeld--insert-git-commit-block "emeld-git" (&optional total-width))
 (declare-function emeld--git-action "emeld-git" (node on-left))
 (declare-function emeld--git-soft-diff "emeld-git" (node))
 (declare-function emeld--git-blob-buffer "emeld-git" (rev relpath))
@@ -5931,6 +5931,46 @@ re-anchor them instead of leaving them clamped at the buffer start."
   (dolist (pair anchors)
     (emeld--restore-marker-anchor (car pair) (cdr pair))))
 
+(defun emeld--fit-cell (start limit &optional face)
+  "Trim the cell between START and point to LIMIT display columns.
+START is the cell's first character and point is its end; text before
+START (the mark column and tree guides) is never touched.  When the cell
+is wider than LIMIT, its tail is replaced with an ellipsis so the cell
+ends at or before LIMIT.  The ellipsis keeps the face of the last kept
+character, falling back to FACE when that character has none.  Return
+non-nil when the cell was truncated."
+  (let ((end (point)))
+    (when (and (> end start)
+               (> (save-excursion (goto-char end) (current-column)) limit))
+      (let ((budget (- limit (string-width "…"))))
+        (while (and (> end start)
+                    (> (save-excursion (goto-char end) (current-column))
+                       budget))
+          (setq end (1- end)))
+        (let ((ellipsis-face (or (and (> end start)
+                                      (get-text-property (1- end) 'face))
+                                 face)))
+          (delete-region end (point))
+          (goto-char end)
+          (insert (if ellipsis-face
+                      (propertize "…" 'face ellipsis-face)
+                    "…")))
+        t))))
+
+(defun emeld--insert-header-cell (label width)
+  "Insert header LABEL, fitted to WIDTH display columns.
+Truncate overlong labels with an ellipsis and pad short ones with spaces,
+so the two header cells meet at a predictable column.  WIDTH is measured
+from point, not from the beginning of the line."
+  (when (> width 0)
+    (let* ((start (point))
+           (limit (+ (current-column) width)))
+      (insert (propertize label 'face 'emeld-header-face))
+      (emeld--fit-cell start limit 'emeld-header-face)
+      (let ((col (current-column)))
+        (when (< col limit)
+          (insert (make-string (- limit col) ?\s)))))))
+
 (defun emeld--render ()
   "Render the current visible tree into the comparison buffer, preserving point.
 External markers — notably the point markers `tab-bar-history-back'/`-forward'
@@ -5943,10 +5983,11 @@ the erase, so they survive the render."
          (target-path (and current-node (emeld--node-relpath current-node)))
          (target-is-dir (and current-node (emeld-node-is-dir current-node)))
          (fallback-line (line-number-at-pos))
-         (tab-bar-anchors (emeld--tab-bar-marker-anchors)))
+         (tab-bar-anchors (emeld--tab-bar-marker-anchors))
+         (win-width (window-width)))
 
     
-    (setq emeld--column-width (/ (* (window-width) emeld-column-ratio) 100))
+    (setq emeld--column-width (/ (* win-width emeld-column-ratio) 100))
     ;; Refresh the narrow's kept set against the current tree, so it stays
     ;; correct after rescans, lazy population and copies.
     (emeld--narrow-update)
@@ -5979,24 +6020,25 @@ the erase, so they survive the render."
         (insert "\n\n"))
 
       ;; Headers (with emeld-header property for interactive directory/revision switching)
-      (let ((header-start (point))
-            (left-label (if emeld--git-mode
-                            (emeld--git-rev-label emeld--git-left-rev)
-                          (abbreviate-file-name emeld--left-root)))
-            (right-label (if emeld--git-mode
-                             (emeld--git-rev-label emeld--git-right-rev)
-                           (abbreviate-file-name emeld--right-root))))
-        (insert (propertize (truncate-string-to-width left-label
-                                                      emeld--column-width nil ?\s)
-                            'face 'emeld-header-face))
-        (insert (propertize (truncate-string-to-width right-label
-                                                      emeld--column-width nil ?\s)
-                            'face 'emeld-header-face))
+      (let* ((header-start (point))
+             (left-label (if emeld--git-mode
+                             (emeld--git-rev-label emeld--git-left-rev)
+                           (abbreviate-file-name emeld--left-root)))
+             (right-label (if emeld--git-mode
+                              (emeld--git-rev-label emeld--git-right-rev)
+                            (abbreviate-file-name emeld--right-root)))
+             ;; The right header gets the whole right pane, not just the
+             ;; left column's width.  The two-space gutter matches the tree
+             ;; rows' right mark column + space.
+             (right-width (max 0 (- win-width emeld--column-width 2))))
+        (emeld--insert-header-cell left-label emeld--column-width)
+        (insert "  ")
+        (emeld--insert-header-cell right-label right-width)
         (add-text-properties header-start (point) '(emeld-header t mouse-face highlight)))
       (insert "\n")
       ;; Git mode: a foldable block of commit context below the revision
       ;; header.
-      (when emeld--git-mode (emeld--insert-git-commit-block))
+      (when emeld--git-mode (emeld--insert-git-commit-block win-width))
       ;; Root node (collapsible) — draws even with no children so the
       ;; directory structure stays visible for visual reference.  The seek
       ;; vars let the render itself note where the target node landed (O3).
@@ -6004,7 +6046,8 @@ the erase, so they survive the render."
             (emeld--render-seek-is-dir target-is-dir)
             (emeld--render-seek-pos nil))
         (when emeld--root-node
-          (emeld--render-nodes (list emeld--root-node) "" emeld--column-width))
+          (emeld--render-nodes (list emeld--root-node) ""
+                               emeld--column-width nil win-width))
         ;; Restore point: jump to the node matched during render, else the
         ;; structural fallback line.
         (if (and target-path emeld--render-seek-pos)
@@ -6239,11 +6282,30 @@ Directories never get a marker, and statuses without an entry in
     (or (cdr (assq (emeld-node-diff-status node) emeld-status-markers))
         "")))
 
-(defun emeld--render-nodes (nodes indent-prefix column-width &optional rel-prefix)
+(defun emeld--node-help-echo (_window object pos)
+  "Return a `help-echo' string for the emeld node at POS in OBJECT.
+Shows both sides' full paths, so a row whose name was ellipsized at the
+pane split can still be read."
+  (let ((node (get-text-property pos 'emeld-node object)))
+    (when node
+      (let ((left (emeld-node-left-path node))
+            (right (emeld-node-right-path node)))
+        (cond ((and left right)
+               (format "Left:  %s\nRight: %s" left right))
+              (left (format "Left:  %s" left))
+              (right (format "Right: %s" right))
+              (t (emeld--node-relpath node)))))))
+
+(defun emeld--render-nodes (nodes indent-prefix column-width
+                                  &optional rel-prefix total-width)
   "Render a list of NODES with INDENT-PREFIX and COLUMN-WIDTH.
-REL-PATH is threaded down as REL-PREFIX (the parent's relative path) so each
-node's relpath is built incrementally rather than walked up to the root per
-node — see `emeld--node-relpath' for the equivalent slow form."
+REL-PREFIX is the parent's relative path, threaded down so each node's
+relpath is built incrementally rather than walked up to the root per node —
+see `emeld--node-relpath' for the equivalent slow form.  TOTAL-WIDTH,
+when non-nil, is the total display width of both panes; right-hand cells are
+trimmed at that column.  Left-hand cells are always kept within COLUMN-WIDTH
+and ellipsized when they overflow, so an overlong name cannot push the right
+pane."
   (let ((count (length nodes))
         (idx 0))
     (dolist (node nodes)
@@ -6302,46 +6364,63 @@ node — see `emeld--node-relpath' for the equivalent slow form."
               (setq emeld--render-seek-pos start))
             ;; Left mark column
             (insert left-mark " ")
-            ;; Left Side
+            ;; Left Side.  Keep the cell inside the left pane: an overlong
+            ;; name is ellipsized here instead of pushing the right pane.
             (insert (propertize full-prefix 'face 'shadow))
-            (if (emeld-node-left-path node)
-                (progn
+            (let ((left-start (point)))
+              (if (emeld-node-left-path node)
+                  (progn
+                    (insert (propertize status-marker 'face face))
+                    (insert dir-indicator)
+                    (insert (propertize (emeld-node-name node) 'face name-face))
+                    (insert (or (emeld--node-meta-string node 'left) ""))
+                    (insert scan-marker))
+                (when (and emeld-show-strikethrough (eq status 'right-only))
                   (insert (propertize status-marker 'face face))
                   (insert dir-indicator)
-                  (insert (propertize (emeld-node-name node) 'face name-face))
-                  (insert (or (emeld--node-meta-string node 'left) ""))
-                  (insert scan-marker))
-              (when (and emeld-show-strikethrough (eq status 'right-only))
-                (insert (propertize status-marker 'face face))
-                (insert dir-indicator)
-                (insert (propertize (emeld-node-name node)
-                                    'face 'emeld-right-only-strike-face))))
+                  (insert (propertize (emeld-node-name node)
+                                      'face 'emeld-right-only-strike-face))))
+              (emeld--fit-cell left-start column-width
+                               (if (emeld-node-left-path node)
+                                   name-face
+                                 'emeld-right-only-strike-face)))
 
-            ;; Padding to Right Side
+            ;; Padding to Right Side.  Fit exactly when the cell ends at the
+            ;; split, so every row starts the right pane at the same column.
             (let ((current-len (current-column)))
-              (if (< current-len column-width)
+              (if (<= current-len column-width)
                   (insert (make-string (- column-width current-len) ?\s))
                 (insert "  ")))
 
-            ;; Right mark column + Right Side
+            ;; Right mark column + Right Side.  With a known total width,
+            ;; trim the cell at the window edge so it ends with an ellipsis
+            ;; instead of being cut off by `truncate-lines'.
             (insert right-mark " ")
             (insert (propertize full-prefix 'face 'shadow))
-            (if (emeld-node-right-path node)
-                (progn
+            (let ((right-start (point)))
+              (if (emeld-node-right-path node)
+                  (progn
+                    (insert (propertize status-marker 'face face))
+                    (insert dir-indicator)
+                    (insert (propertize (or (emeld-node-name-right node)
+                                            (emeld-node-name node))
+                                        'face name-face))
+                    (insert (or (emeld--node-meta-string node 'right) ""))
+                    (insert scan-marker))
+                (when (and emeld-show-strikethrough (eq status 'left-only))
                   (insert (propertize status-marker 'face face))
                   (insert dir-indicator)
-                  (insert (propertize (or (emeld-node-name-right node)
-                                          (emeld-node-name node))
-                                      'face name-face))
-                  (insert (or (emeld--node-meta-string node 'right) ""))
-                  (insert scan-marker))
-              (when (and emeld-show-strikethrough (eq status 'left-only))
-                (insert (propertize status-marker 'face face))
-                (insert dir-indicator)
-                (insert (propertize (emeld-node-name node)
-                                    'face 'emeld-left-only-strike-face))))
+                  (insert (propertize (emeld-node-name node)
+                                      'face 'emeld-left-only-strike-face))))
+              (when total-width
+                (emeld--fit-cell right-start total-width
+                                 (if (emeld-node-right-path node)
+                                     name-face
+                                   'emeld-left-only-strike-face))))
             
-            (add-text-properties start (point) `(emeld-node ,node mouse-face highlight))
+            (add-text-properties start (point)
+                                 `(emeld-node ,node mouse-face highlight
+                                              help-echo emeld--node-help-echo))
             (insert "\n")
 
             ;; Inline diff preview (TAB on a file): a Magit-style quick peek
@@ -6386,7 +6465,7 @@ node — see `emeld--node-relpath' for the equivalent slow form."
               (emeld--render-nodes (emeld-node-children node)
                                    (concat indent-prefix
                                            (emeld--tree-continuation is-last))
-                                   column-width rel))))))))
+                                   column-width rel total-width))))))))
 
 (defclass emeld-dynamic-suffix (transient-suffix)
   ((dynamic-description :initarg :dynamic-description :initform nil))

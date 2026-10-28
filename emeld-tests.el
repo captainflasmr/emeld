@@ -557,6 +557,130 @@ must reuse them rather than create siblings with the same name."
       (emeld--render-nodes (list node) "" 60)
       (should-not (string-match-p "M f\\.txt" (buffer-string))))))
 
+(ert-deftest emeld-fit-cell-truncates-at-limit ()
+  "A cell over its column budget is trimmed and ends with an ellipsis."
+  (with-temp-buffer
+    (insert "abcdefghij")
+    (should (emeld--fit-cell (point-min) 5))
+    (should (<= (save-excursion (goto-char (point-max)) (current-column)) 5))
+    (should (string-match-p "…" (buffer-string)))
+    ;; A cell that already fits is untouched and reports no truncation.
+    (erase-buffer)
+    (insert "abc")
+    (should-not (emeld--fit-cell (point-min) 5))
+    (should (equal "abc" (buffer-string)))))
+
+(ert-deftest emeld-node-help-echo-shows-full-paths ()
+  "A rendered row's help-echo exposes the untruncated side paths."
+  (with-temp-buffer
+    (setq-local emeld--marked-paths (make-hash-table :test #'equal))
+    (setq-local emeld--git-mode nil)
+    (let ((node (emeld-node-create :name "f.txt"
+                                   :left-path "/x/f.txt"
+                                   :right-path "/y/f.txt"
+                                   :diff-status 'different)))
+      (emeld--render-nodes (list node) "" 40)
+      (goto-char (point-min))
+      (should (eq 'emeld--node-help-echo
+                  (get-text-property (point) 'help-echo)))
+      (let ((help (emeld--node-help-echo nil (current-buffer) (point))))
+        (should (string-match-p "/x/f\\.txt" help))
+        (should (string-match-p "/y/f\\.txt" help))))))
+
+(ert-deftest emeld-render-hard-split-keeps-right-pane ()
+  "An overlong left name is ellipsized instead of moving the right pane."
+  (with-temp-buffer
+    (setq-local emeld--marked-paths (make-hash-table :test #'equal))
+    (setq-local emeld--git-mode nil)
+    (let* ((emeld-show-file-meta nil)
+           (short (emeld-node-create :name "left.txt"
+                                     :name-right "right.txt"
+                                     :left-path "/x/left"
+                                     :right-path "/y/right"
+                                     :diff-status 'different))
+           (long (emeld-node-create :name (make-string 80 ?L)
+                                    :name-right "right.txt"
+                                    :left-path "/x/left"
+                                    :right-path "/y/right"
+                                    :diff-status 'different)))
+      ;; A short left cell establishes the right pane's normal start.
+      (emeld--render-nodes (list short) "" 40 nil 100)
+      (goto-char (point-min))
+      (search-forward "right.txt")
+      (let ((control-col (save-excursion (goto-char (match-beginning 0))
+                                         (current-column))))
+        ;; The overlong left name is ellipsized and does not move the right
+        ;; name: both rows put it in the same column.
+        (erase-buffer)
+        (emeld--render-nodes (list long) "" 40 nil 100)
+        (goto-char (point-min))
+        (search-forward "right.txt")
+        (should (= control-col
+                   (save-excursion (goto-char (match-beginning 0))
+                                   (current-column))))
+        (goto-char (point-min))
+        (should (search-forward "…" nil t))
+        (should (<= (save-excursion (goto-char (match-end 0))
+                                    (current-column))
+                    40))))))
+
+(ert-deftest emeld-render-right-cell-clipped-at-window-width ()
+  "With a total width, an overlong right name is ellipsized at the edge."
+  (with-temp-buffer
+    (setq-local emeld--marked-paths (make-hash-table :test #'equal))
+    (setq-local emeld--git-mode nil)
+    (let ((emeld-show-file-meta nil)
+          (node (emeld-node-create :name "left.txt"
+                                   :name-right (make-string 80 ?R)
+                                   :left-path "/x/left"
+                                   :right-path "/y/right"
+                                   :diff-status 'different)))
+      (emeld--render-nodes (list node) "" 40 nil 60)
+      (goto-char (point-min))
+      (should (<= (save-excursion (end-of-line) (current-column)) 60))
+      (should (string-match-p "…" (buffer-string))))))
+
+(ert-deftest emeld-insert-header-cell-fits-width ()
+  "Header cells are padded to or truncated at their allotted width."
+  (with-temp-buffer
+    (emeld--insert-header-cell "left" 10)
+    (should (= 10 (current-column)))
+    (should (equal "left      " (buffer-string)))
+    (erase-buffer)
+    (emeld--insert-header-cell (make-string 20 ?R) 10)
+    (should (= 10 (current-column)))
+    (should (string-match-p "…" (buffer-string)))))
+
+(ert-deftest emeld-header-right-uses-remaining-width ()
+  "The right header path uses the whole right pane, not the left width."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/left/"
+                emeld--right-root (concat "/tmp/" (make-string 100 ?R) "/")
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil
+                emeld-column-ratio 30
+                emeld--root-node (emeld-node-create :name "root"
+                                                    :is-dir t :expanded t))
+    (cl-letf (((symbol-function 'window-width) (lambda (&optional _) 120)))
+      (emeld--render))
+    (goto-char (point-min))
+    (while (and (not (eobp))
+                (not (get-text-property (point) 'emeld-header)))
+      (forward-line 1))
+    (let ((line (buffer-substring-no-properties
+                 (line-beginning-position) (line-end-position))))
+      (should (= 120 (string-width line)))
+      ;; 120 - 36 (left pane) - 2 (gutter) leaves 82 columns for the right
+      ;; path; before the fix it was truncated to the left pane's 36.
+      (should (>= (cl-count ?R line) 70)))))
+
 (ert-deftest emeld-render-inline-diff-tree-guides ()
   "Inline diff lines repeat the node's trunk, in the rows' `shadow' face."
   (with-temp-buffer

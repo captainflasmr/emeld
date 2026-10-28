@@ -11,7 +11,7 @@ Emeld is a simple, side-by-side directory comparison tool for Emacs. It is desig
 [[file:demos/20261022120734--screen-recording_001.gif]]
 
 * Features
-- Side-by-side view in a single buffer.
+- Side-by-side view in a single buffer.  Each pane keeps its own width: an overlong left name is ellipsized at the split instead of pushing the right pane rightwards, and either side's overlong name ends with an ellipsis rather than being cut off at the window edge.
 - Recursive glob-based filtering (like Meld) — excluded at the ~diff~ level.
 - ~.gitignore~ support, on by default — ignored files hidden on both sides, toggle with ~I~.  Turning it off shows a ~(!) gitignore off~ note in the header line, since including ignored files is the exception.
 - Instant toggles for Same, New, and Modified (~S~/~N~/~M~).
