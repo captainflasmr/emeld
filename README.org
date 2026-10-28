@@ -36,6 +36,41 @@ Emeld is a simple, side-by-side directory comparison tool for Emacs. It is desig
 - A tree-navigable, Dired-like file manager (~M-x emeld-dired~): mark, copy, rename, delete and create files in a single foldable tree instead of one flat listing (see below).
 - Fully themeable (uses standard Emacs faces).
 
+* Alternative Directory Comparison Matrix
+
+A feature comparison with [[https://codeberg.org/fourier/ztree][ztree]], the other long-standing directory-tree diff for Emacs.  The ztree column describes its ~ztree-diff~ component unless a row names ~ztree-dir~.
+
+| Feature                                 | Emeld                             | ztree                      |
+|-----------------------------------------+-----------------------------------+----------------------------|
+| Recursive directory diff                | Yes                               | Yes                        |
+| Side-by-side trees in one buffer        | Yes                               | Yes                        |
+| Asynchronous scan                       | Yes                               | No (synchronous)           |
+| Inline file diff peek                   | Yes                               | No (separate diff buffer)  |
+| Ediff integration                       | Yes                               | Yes                        |
+| Word-level inline refinement            | Yes                               | No                         |
+| Copy files/directories                  | Yes (async; rsync when available) | Yes (synchronous)          |
+| Delete files/directories                | Yes                               | Yes                        |
+| Mark multiple files / bulk sync         | Yes                               | No                         |
+| Undo copy/delete                        | Yes                               | No                         |
+| Show/hide identical & filtered files    | Yes                               | Yes                        |
+| ~.gitignore~ support                    | Yes                               | No                         |
+| Filter style                            | Glob groups; persists per project | Regexp list; buffer-local  |
+| Content filters                         | Built-in toggles                  | Partial (~diff~ options)   |
+| Compare file permissions                | No                                | Optional                   |
+| Per-file status markers                 | Yes (M/A/D + strikethrough)       | Faces only                 |
+| Rescan current subtree                  | No (full rescan)                  | Yes                        |
+| Git revisions, history & commit context | Yes                               | No                         |
+| Export unified patch                    | Yes                               | No                         |
+| Recent comparisons                      | Yes                               | No                         |
+| Tree narrowing                          | Yes                               | No                         |
+| Depth-limited lazy scan                 | Yes                               | No                         |
+| Change/hunk navigation & jump-to-file   | Yes                               | No                         |
+| Single-tree explorer                    | Yes (~emeld-sidebar~)             | Yes (~ztree-dir~)          |
+| Dired-like file manager                 | Yes (~emeld-dired~)               | No (ztree-dir opens Dired) |
+| Transient menu                          | Yes                               | No                         |
+| Themeable faces                         | Yes                               | Yes                        |
+| Emacs requirement                       | 27+                               | 24.x                       |
+
 * Installation
 
 ** MELPA

@@ -1,7 +1,7 @@
 #+TITLE: emeld Feature Roadmap
 #+OPTIONS: toc:2
 
-Gaps between emeld and Meld, ordered by usefulness for an Emacs variant, followed by larger standalone feature proposals.
+Gaps between emeld and its closest alternatives (Meld and ztree), ordered by usefulness for an Emacs variant, followed by larger standalone feature proposals.
 
 * TODO Text / Content Filters
 
@@ -13,6 +13,36 @@ Gaps between emeld and Meld, ordered by usefulness for an Emacs variant, followe
 
   Script comment stripping, whitespace normalization, etc.
   
+* TODO Gaps from ztree
+
+  The ztree-only items from the README comparison matrix.  Both reuse the
+  existing scan, tree and render machinery and are smaller than the proposals
+  below.
+
+** TODO Rescan the directory at point
+
+  Effort: small — value: medium-high.
+
+  =ztree-diff= binds =r= to a partial rescan of the directory at point.  Emeld can populate a directory that a depth-limited scan left unscanned, but it has no way to re-diff an already-scanned subtree without the full =G= rescan.  On a large tree, or a slow mount, re-checking just the subtree being edited is much cheaper.
+
+  - Add =emeld-rescan-subtree= (name to be decided) on the current directory row.  Re-diff that directory pair with =emeld--diff-subdir-entries= (the synchronous, subtree-scoped helper used when expanding a lazy directory), rebuild its children with =emeld--entries-to-nodes=, set its status from the children, and call =emeld--refresh-ancestor-statuses=.  Preserve the expansion state of surviving children (save =emeld--collect-expanded= and re-expand the same relative paths).
+  - On a file row, just re-check that file's content and status, reusing =emeld--reclassify-hunk-node=.
+  - One-sided directories are listed from the side that exists, like =emeld--maybe-populate-lazy-dir=.
+  - Bind it to a free key (not =r=, which is the Mark sub-menu) and add it to the Compare/Refresh transient; a prefix argument can fall back to the full rescan.
+  - Tests: edit one file under a nested directory, rescan that directory node, and assert its subtree's statuses update, the rest of the tree is unchanged, and point and expansion survive; rescan a file row; rescan a one-sided directory.
+
+** TODO Optional file-permission comparison
+
+  Effort: medium — value: low-medium (deployment trees, executable bits).
+
+  The =ztree-diff-consider-file-permissions= option in =ztree-diff= optionally marks a file as different when its mode string changes.  Emeld classifies with =diff -rq=, which compares content only, so a =chmod= is invisible — and a same-content file whose mode changed can disappear into the identical-files merge.
+
+  - Add =emeld-compare-permissions= (nil by default, buffer-local) and a View/Compare toggle with a header flag such as =[perms]=.  Toggling must re-run the comparison, like the content filters.
+  - Directory mode first: after the content scan and same-file merge, compare =file-modes= (or the mode string from =file-attributes=) for each file pair.  Mark a pair =different= when the modes differ.  Permission-only differences are not reported by =diff -rq=, so run the same-file enumeration even when identical files are hidden; insert only the mode-mismatched pairs as =different=.
+  - Leave directories and symlinks out initially (ztree-diff only compares file modes).  Git mode is out of scope for the first cut; modes live in the tree objects and need a separate =git ls-tree= pass.
+  - Optionally show the differing modes in the row's meta tag or help-echo.
+  - Tests: same-content files with 0644 vs 0755 are =same= with the option off and =different= with it on; toggling rescans; identical modes stay same; git mode ignores the option.
+
 * Deprioritized — Already Covered by Emacs Built-Ins
 
 ** File Content Diff View
