@@ -561,7 +561,7 @@ normal major mode enabled so the content is fontified."
           (setq default-directory repo)
           ;; Bind a fake file name so `set-auto-mode' picks the right mode.
           (let ((buffer-file-name (expand-file-name relpath repo)))
-            (ignore-errors (set-auto-mode)))
+            (ignore-error error (set-auto-mode)))
           (set-buffer-modified-p nil)
           (setq buffer-read-only t)))
       buf))))

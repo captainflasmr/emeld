@@ -40,19 +40,19 @@
 ;;;; ─── Customization ───────────────────────────────────────────────
 
 (defcustom emeld-dired-show-hidden t
-  "When non-nil, show dotfiles in the emeld-dired tree.
+  "When non-nil, show dotfiles in the `emeld-dired' tree.
 Toggle per-buffer with \\<emeld-dired-mode-map>\\[emeld-dired-toggle-hidden]."
   :type 'boolean
   :group 'emeld)
 
 (defface emeld-dired-mark-face
   '((t :inherit warning))
-  "Face for the mark glyph of a marked file in an emeld-dired tree."
+  "Face for the mark glyph of a marked file in an `emeld-dired' tree."
   :group 'emeld)
 
 (defface emeld-dired-flag-face
   '((t :inherit error))
-  "Face for the deletion-flag glyph in an emeld-dired tree."
+  "Face for the deletion-flag glyph in an `emeld-dired' tree."
   :group 'emeld)
 
 (defconst emeld--dired-mark-char ?*
@@ -64,7 +64,7 @@ Toggle per-buffer with \\<emeld-dired-mode-map>\\[emeld-dired-toggle-hidden]."
 ;;;; ─── Buffer-local state ──────────────────────────────────────────
 
 (defvar-local emeld--dired-root nil
-  "Absolute root directory (with trailing slash) of this emeld-dired tree.")
+  "Absolute root directory (with trailing slash) of this `emeld-dired' tree.")
 
 (defvar-local emeld--dired-marks nil
   "Hash table mapping an absolute path to its mark char (`*' or `D').")
@@ -80,7 +80,7 @@ Hides dotfiles unless `emeld-dired-show-hidden'."
 (defun emeld--dired-dir-children (node)
   "Build NODE's immediate child nodes from disk: directories first, then files."
   (let ((dirs nil) (files nil))
-    (dolist (abs (ignore-errors
+    (dolist (abs (ignore-error file-error
                    (directory-files (emeld-node-left-path node) t
                                     directory-files-no-dot-files-regexp)))
       (let ((name (file-name-nondirectory abs)))
@@ -115,7 +115,7 @@ Hides dotfiles unless `emeld-dired-show-hidden'."
   (and emeld--dired-marks (gethash (expand-file-name path) emeld--dired-marks)))
 
 (defun emeld--dired-render-nodes (nodes prefix)
-  "Render NODES under tree-line PREFIX into the emeld-dired buffer."
+  "Render NODES under tree-line PREFIX into the `emeld-dired' buffer."
   (let ((count (length nodes)) (idx 0))
     (dolist (node nodes)
       (setq idx (1+ idx))
@@ -148,7 +148,7 @@ Hides dotfiles unless `emeld-dired-show-hidden'."
            (concat prefix (emeld--tree-continuation is-last))))))))
 
 (defun emeld--dired-render ()
-  "Render the emeld-dired tree, preserving the path at point."
+  "Render the `emeld-dired' tree, preserving the path at point."
   (let ((inhibit-read-only t)
         (point-path (emeld--dired-path-at-point))
         (n-marked (emeld--dired-count emeld--dired-mark-char))
@@ -655,7 +655,7 @@ Operations (act on marked files, else the file at point):
 ;;;; ─── Entry points ───────────────────────────────────────────────
 
 (defun emeld--dired-buffer-name (root)
-  "Return the buffer name for an emeld-dired tree rooted at ROOT."
+  "Return the buffer name for an `emeld-dired' tree rooted at ROOT."
   (format "*emeld-dired: %s*" (abbreviate-file-name root)))
 
 (defun emeld--dired-current-directory ()
@@ -667,7 +667,7 @@ The Dired directory when in Dired, else `default-directory'."
         (t default-directory)))
 
 (defun emeld--dired-open (root)
-  "Open (or rebuild) the emeld-dired tree rooted at ROOT in the current window."
+  "Open (or rebuild) the `emeld-dired' tree rooted at ROOT in the current window."
   (let* ((root (file-name-as-directory (expand-file-name root)))
          (buf (get-buffer-create (emeld--dired-buffer-name root))))
     (with-current-buffer buf

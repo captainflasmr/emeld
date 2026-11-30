@@ -629,8 +629,8 @@ Also push a structured copy of the run onto `emeld--benchmark-log' so
 
 (defun emeld--package-version ()
   "Return the emeld version from its source header, or \"?\"."
-  (or (ignore-errors
-        (require 'find-func)
+  (require 'find-func nil t)
+  (or (ignore-error error
         (let* ((lib (find-library-name "emeld"))
                ;; Prefer the source file: an installed package also has
                ;; emeld.elc, which `find-library-name' may return instead.
@@ -647,8 +647,8 @@ Also push a structured copy of the run onto `emeld--benchmark-log' so
 
 (defun emeld--git-describe ()
   "Return \"<short-rev>[+dirty]\" for the emeld working tree, or \"?\"."
-  (or (ignore-errors
-        (require 'find-func)
+  (require 'find-func nil t)
+  (or (ignore-error error
         (let ((default-directory (file-name-directory (find-library-name "emeld"))))
           (when (and (executable-find "git")
                      (eq 0 (call-process "git" nil nil nil
@@ -1046,8 +1046,7 @@ The output is parsed in chunks to keep the UI responsive."
                           (lambda ()
                              (with-current-buffer buf
                                (setf (emeld-node-diff-status root)
-                                     (if (cl-some (lambda (c) (not (eq (emeld-node-diff-status c) 'same))
-                                                               )
+                                     (if (cl-some (lambda (c) (not (eq (emeld-node-diff-status c) 'same)))
                                                   (emeld-node-children root))
                                          'different 'same))
                                (setq emeld--scan-process nil
@@ -2496,7 +2495,7 @@ recursive compare would block on deep I/O."
   (let ((dired-dirs (delq nil
                           (mapcar (lambda (w)
                                     (with-current-buffer (window-buffer w)
-                                      (when (eq major-mode 'dired-mode)
+                                      (when (derived-mode-p 'dired-mode)
                                         (directory-file-name (expand-file-name default-directory)))))
                                   (window-list)))))
     (delete-dups dired-dirs)))
@@ -2511,7 +2510,7 @@ large or slow trees."
   (interactive (list (emeld--prefix-to-depth current-prefix-arg)))
   (require 'dired-aux)
   (let* ((target-b (dired-dwim-target-directory))
-         (target-a (if (eq major-mode 'dired-mode)
+         (target-a (if (derived-mode-p 'dired-mode)
                        default-directory
                      (car (emeld--get-dwim-dirs))))
          (left (read-directory-name "Left directory: " nil target-a t))
@@ -2532,12 +2531,12 @@ large or slow trees."
 ;;;; ─── Recent comparisons ─────────────────────────────────────────
 
 (defcustom emeld-recent-max 20
-  "Maximum number of entries kept in `emeld-recent'."
+  "Maximum number of entries kept in variable `emeld-recent'."
   :type 'integer
   :group 'emeld)
 
 (defcustom emeld-recent-file (locate-user-emacs-file "emeld-recent.eld")
-  "File where `emeld-recent' is persisted between sessions.
+  "File where variable `emeld-recent' is persisted between sessions.
 The list is written whenever a comparison is recorded and read back
 when emeld loads, so recent comparisons survive restarting Emacs.
 Delete the file to forget them."
@@ -2545,7 +2544,7 @@ Delete the file to forget them."
   :group 'emeld)
 
 (defcustom emeld-recent nil
-  "Recently compared pairs, most recent first, for `emeld-recent'.
+  "Recently compared pairs, most recent first.
 Each entry is `(dir LEFT RIGHT DEPTH)', `(git REPO LEFT RIGHT)' or
 `(history REPO START)'.  Maintained automatically by `emeld-diff',
 `emeld-git-diff' and `emeld-git-step-history', and persisted to
@@ -2570,7 +2569,7 @@ Each entry is `(dir LEFT RIGHT DEPTH)', `(git REPO LEFT RIGHT)' or
   (and (listp entry) (memq (car entry) '(dir git history))))
 
 (defun emeld--recent-load (&optional force)
-  "Read `emeld-recent-file' into `emeld-recent'.
+  "Read `emeld-recent-file' into variable `emeld-recent'.
 Does nothing when the file has already been read this session,
 unless FORCE is non-nil."
   (when (or force (not emeld--recent-loaded))
@@ -2591,7 +2590,7 @@ unless FORCE is non-nil."
                         (error-message-string err)))))))
 
 (defun emeld--recent-save ()
-  "Write `emeld-recent' to `emeld-recent-file'."
+  "Write variable `emeld-recent' to `emeld-recent-file'."
   (condition-case err
       (progn
         (let ((dir (file-name-directory emeld-recent-file)))
@@ -2608,7 +2607,7 @@ unless FORCE is non-nil."
                     (error-message-string err)))))
 
 (defun emeld--recent-push (entry)
-  "Record ENTRY in `emeld-recent' (newest first, deduplicated, capped).
+  "Record ENTRY in variable `emeld-recent' (newest first, deduplicated, capped).
 The updated list is persisted to `emeld-recent-file'."
   (setq emeld-recent (cons entry (delete entry emeld-recent)))
   (when (> (length emeld-recent) emeld-recent-max)
@@ -2653,7 +2652,7 @@ The updated list is persisted to `emeld-recent-file'."
 
 ;;;###autoload
 (defun emeld-recent ()
-  "Reopen a recently compared pair (`emeld-recent').
+  "Reopen a recently compared pair stored in variable `emeld-recent'.
 Stale entries (missing directories) are skipped and pruned."
   (interactive)
   (setq emeld-recent (cl-remove-if-not #'emeld--recent-valid-p emeld-recent))
@@ -2857,6 +2856,7 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "O")   #'emeld-dispatch-open)
     (define-key map (kbd "T")   #'emeld-dispatch-git)
     (define-key map (kbd "h")   #'emeld-dispatch-diff)
+    (define-key map (kbd "?")   #'emeld-dispatch)
     (define-key map (kbd ">")   #'emeld-grow-column)
     (define-key map (kbd "<")   #'emeld-shrink-column)
     (define-key map (kbd "}")   #'emeld-increase-indent)
@@ -2924,7 +2924,7 @@ If the current side is empty but the other has a file, snap to it."
     
     ;; Skip mark char, prefixes, icons, status marker and spaces
     (let ((start-on-side (point)))
-      (while (and (< (point) (line-end-position))
+      (while (and (not (eolp))
                   (< (point) limit)
                   (or (looking-at "[]* └├│─[+-]")
                       (emeld--at-status-marker-p)))
@@ -2948,7 +2948,7 @@ If the current side is empty but the other has a file, snap to it."
           (when (and current-is-empty (if on-right has-left has-right))
             (if on-right (beginning-of-line) (move-to-column width))
             (let ((new-limit (if on-right (+ (line-beginning-position) width) (line-end-position))))
-              (while (and (< (point) (line-end-position))
+              (while (and (not (eolp))
                           (< (point) new-limit)
                           (or (looking-at "[]* └├│─[+-]")
                               (emeld--at-status-marker-p)))
@@ -3065,8 +3065,8 @@ after point.  Returns nil when no changed file row follows."
     (let (found)
       (while (and (not found)
                   (if (> dir 0)
-                      (< (point) (point-max))
-                    (> (point) (point-min))))
+                      (not (eobp))
+                    (not (bobp))))
         (forward-line dir)
         (when (emeld--changed-row-at-line-p)
           (setq found (point))))
@@ -3143,7 +3143,7 @@ See `emeld-tree-density'."
   (emeld--render))
 
 (define-obsolete-function-alias 'emeld-toggle-compact-tree
-  'emeld-cycle-tree-density "emeld 0.5")
+  #'emeld-cycle-tree-density "emeld 0.5")
 
 (defun emeld-toggle-mirror ()
   "Toggle `emeld-copy-mirror', rsync `--delete' exact-mirror copying.
@@ -4922,7 +4922,7 @@ state without the whole tree flashing (see `emeld--update-after-copy')."
         (let ((path (cdr j)))
           (when (file-exists-p path)
             (let ((is-dir (file-directory-p path))
-                  (trash (ignore-errors (emeld--delete-one path))))
+                  (trash (ignore-error error (emeld--delete-one path))))
               (when trash
                 (emeld--log-op (list :type 'delete :path path :trash trash
                                      :time (current-time) :is-dir is-dir)))))))
@@ -6135,8 +6135,6 @@ node — see `emeld--node-relpath' for the equivalent slow form."
    ("e"   "ediff"           emeld-ediff)
    ("G"   "rescan"          emeld-rescan)
    ("u"   "undo last delete/copy/block" emeld-undo-last-op)])
-
-(define-key emeld-mode-map (kbd "?") #'emeld-dispatch)
 
 (provide 'emeld-core)
 ;;; emeld-core.el ends here
