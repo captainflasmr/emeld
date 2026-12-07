@@ -557,6 +557,130 @@ must reuse them rather than create siblings with the same name."
       (emeld--render-nodes (list node) "" 60)
       (should-not (string-match-p "M f\\.txt" (buffer-string))))))
 
+(ert-deftest emeld-fit-cell-truncates-at-limit ()
+  "A cell over its column budget is trimmed and ends with an ellipsis."
+  (with-temp-buffer
+    (insert "abcdefghij")
+    (should (emeld--fit-cell (point-min) 5))
+    (should (<= (save-excursion (goto-char (point-max)) (current-column)) 5))
+    (should (string-match-p "…" (buffer-string)))
+    ;; A cell that already fits is untouched and reports no truncation.
+    (erase-buffer)
+    (insert "abc")
+    (should-not (emeld--fit-cell (point-min) 5))
+    (should (equal "abc" (buffer-string)))))
+
+(ert-deftest emeld-node-help-echo-shows-full-paths ()
+  "A rendered row's help-echo exposes the untruncated side paths."
+  (with-temp-buffer
+    (setq-local emeld--marked-paths (make-hash-table :test #'equal))
+    (setq-local emeld--git-mode nil)
+    (let ((node (emeld-node-create :name "f.txt"
+                                   :left-path "/x/f.txt"
+                                   :right-path "/y/f.txt"
+                                   :diff-status 'different)))
+      (emeld--render-nodes (list node) "" 40)
+      (goto-char (point-min))
+      (should (eq 'emeld--node-help-echo
+                  (get-text-property (point) 'help-echo)))
+      (let ((help (emeld--node-help-echo nil (current-buffer) (point))))
+        (should (string-match-p "/x/f\\.txt" help))
+        (should (string-match-p "/y/f\\.txt" help))))))
+
+(ert-deftest emeld-render-hard-split-keeps-right-pane ()
+  "An overlong left name is ellipsized instead of moving the right pane."
+  (with-temp-buffer
+    (setq-local emeld--marked-paths (make-hash-table :test #'equal))
+    (setq-local emeld--git-mode nil)
+    (let* ((emeld-show-file-meta nil)
+           (short (emeld-node-create :name "left.txt"
+                                     :name-right "right.txt"
+                                     :left-path "/x/left"
+                                     :right-path "/y/right"
+                                     :diff-status 'different))
+           (long (emeld-node-create :name (make-string 80 ?L)
+                                    :name-right "right.txt"
+                                    :left-path "/x/left"
+                                    :right-path "/y/right"
+                                    :diff-status 'different)))
+      ;; A short left cell establishes the right pane's normal start.
+      (emeld--render-nodes (list short) "" 40 nil 100)
+      (goto-char (point-min))
+      (search-forward "right.txt")
+      (let ((control-col (save-excursion (goto-char (match-beginning 0))
+                                         (current-column))))
+        ;; The overlong left name is ellipsized and does not move the right
+        ;; name: both rows put it in the same column.
+        (erase-buffer)
+        (emeld--render-nodes (list long) "" 40 nil 100)
+        (goto-char (point-min))
+        (search-forward "right.txt")
+        (should (= control-col
+                   (save-excursion (goto-char (match-beginning 0))
+                                   (current-column))))
+        (goto-char (point-min))
+        (should (search-forward "…" nil t))
+        (should (<= (save-excursion (goto-char (match-end 0))
+                                    (current-column))
+                    40))))))
+
+(ert-deftest emeld-render-right-cell-clipped-at-window-width ()
+  "With a total width, an overlong right name is ellipsized at the edge."
+  (with-temp-buffer
+    (setq-local emeld--marked-paths (make-hash-table :test #'equal))
+    (setq-local emeld--git-mode nil)
+    (let ((emeld-show-file-meta nil)
+          (node (emeld-node-create :name "left.txt"
+                                   :name-right (make-string 80 ?R)
+                                   :left-path "/x/left"
+                                   :right-path "/y/right"
+                                   :diff-status 'different)))
+      (emeld--render-nodes (list node) "" 40 nil 60)
+      (goto-char (point-min))
+      (should (<= (save-excursion (end-of-line) (current-column)) 60))
+      (should (string-match-p "…" (buffer-string))))))
+
+(ert-deftest emeld-insert-header-cell-fits-width ()
+  "Header cells are padded to or truncated at their allotted width."
+  (with-temp-buffer
+    (emeld--insert-header-cell "left" 10)
+    (should (= 10 (current-column)))
+    (should (equal "left      " (buffer-string)))
+    (erase-buffer)
+    (emeld--insert-header-cell (make-string 20 ?R) 10)
+    (should (= 10 (current-column)))
+    (should (string-match-p "…" (buffer-string)))))
+
+(ert-deftest emeld-header-right-uses-remaining-width ()
+  "The right header path uses the whole right pane, not the left width."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/left/"
+                emeld--right-root (concat "/tmp/" (make-string 100 ?R) "/")
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil
+                emeld-column-ratio 30
+                emeld--root-node (emeld-node-create :name "root"
+                                                    :is-dir t :expanded t))
+    (cl-letf (((symbol-function 'window-width) (lambda (&optional _) 120)))
+      (emeld--render))
+    (goto-char (point-min))
+    (while (and (not (eobp))
+                (not (get-text-property (point) 'emeld-header)))
+      (forward-line 1))
+    (let ((line (buffer-substring-no-properties
+                 (line-beginning-position) (line-end-position))))
+      (should (= 120 (string-width line)))
+      ;; 120 - 36 (left pane) - 2 (gutter) leaves 82 columns for the right
+      ;; path; before the fix it was truncated to the left pane's 36.
+      (should (>= (cl-count ?R line) 70)))))
+
 (ert-deftest emeld-render-inline-diff-tree-guides ()
   "Inline diff lines repeat the node's trunk, in the rows' `shadow' face."
   (with-temp-buffer
@@ -879,6 +1003,420 @@ rows' padding, so the callback must re-render and refresh
       (emeld-previous-change)
       (should (equal "c-mod.txt" (emeld-node-name (emeld--current-node)))))))
 
+(ert-deftest emeld-hunk-navigation ()
+  "Hunk movement walks `@@' blocks within and across open peeks."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a" :right-path "/y/a"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b" :right-path "/y/b"
+                                 :diff-status 'different)))
+      (setf (emeld-node-inline-diff a)
+            (list "--- a/a.txt" "+++ b/a.txt"
+                  "@@ -1 +1 @@" "-old" "+new"
+                  "@@ -8 +8 @@" "-x" "+y")
+            (emeld-node-inline-diff b)
+            (list "@@ -1 +1 @@" "-p" "+q")
+            (emeld-node-children root) (list a b)
+            emeld--root-node root)
+      (emeld--render)
+      (goto-char (point-min))
+      (emeld-next-hunk)
+      (should (eq a (emeld--current-node)))
+      (should (= 2 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-next-hunk)
+      (should (= 5 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-next-hunk)
+      (should (eq b (emeld--current-node)))
+      (should (= 0 (get-text-property (point) 'emeld-inline-diff-index)))
+      ;; No further hunk: point stays put.
+      (emeld-next-hunk)
+      (should (eq b (emeld--current-node)))
+      (should (= 0 (get-text-property (point) 'emeld-inline-diff-index)))
+      ;; Backwards, crossing into a's last hunk.
+      (emeld-previous-hunk)
+      (should (eq a (emeld--current-node)))
+      (should (= 5 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-previous-hunk)
+      (should (= 2 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-previous-hunk)
+      (should (= 2 (get-text-property (point) 'emeld-inline-diff-index))))))
+
+(ert-deftest emeld-hunk-navigation-opens-peeks ()
+  "Hunk movement opens peeks with hunks and skips hunk-less files."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (binary (emeld-node-create :name "a.bin" :parent root
+                                      :left-path "/x/a.bin" :right-path "/y/a.bin"
+                                      :diff-status 'different))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a" :right-path "/y/a"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b" :right-path "/y/b"
+                                 :diff-status 'different)))
+      (setf (emeld-node-children root) (list binary a b)
+            emeld--root-node root)
+      (emeld--render)
+      (cl-letf (((symbol-function 'emeld--inline-diff-lines)
+                 (lambda (node)
+                   (pcase (emeld-node-name node)
+                     ("a.bin" (list "Binary files a/a.bin and b/a.bin differ"))
+                     ("a.txt" (list "@@ -1 +1 @@" "-old" "+new"
+                                    "@@ -9 +9 @@" "-x" "+y"))
+                     ("b.txt" (list "@@ -1 +1 @@" "-p" "+q"))))))
+        ;; Start on the hunk-less binary row: hunk navigation skips it to a's first hunk.
+        (emeld-next-change)
+        (should (eq binary (emeld--current-node)))
+        (emeld-next-hunk)
+        (should (eq a (emeld--current-node)))
+        (should (= 0 (get-text-property (point) 'emeld-inline-diff-index)))
+        (should (emeld-node-inline-diff a))
+        (should-not (emeld-node-inline-diff binary))
+        (emeld-next-hunk)
+        (should (= 3 (get-text-property (point) 'emeld-inline-diff-index)))
+        ;; Crossing to b opens its peek too.
+        (emeld-next-hunk)
+        (should (eq b (emeld--current-node)))
+        (should (emeld-node-inline-diff b))
+        (should (= 0 (get-text-property (point) 'emeld-inline-diff-index)))
+        ;; Previous hunk from b's row leaves the file and lands on a's last hunk.
+        (goto-char (emeld--jump-row b))
+        (emeld-previous-hunk)
+        (should (eq a (emeld--current-node)))
+        (should (= 3 (get-text-property (point) 'emeld-inline-diff-index)))
+        ;; Next hunk from b's row enters b at its first hunk.
+        (goto-char (emeld--jump-row b))
+        (emeld-next-hunk)
+        (should (eq b (emeld--current-node)))
+        (should (= 0 (get-text-property (point) 'emeld-inline-diff-index)))))))
+
+(ert-deftest emeld-section-navigation ()
+  "`n'/`p' walk changed files and the hunks of open inline diffs."
+  (should (eq (lookup-key emeld-mode-map (kbd "n")) #'emeld-next-section))
+  (should (eq (lookup-key emeld-mode-map (kbd "p")) #'emeld-previous-section))
+  (should-not (lookup-key emeld-mode-map (kbd "M-n")))
+  (should-not (lookup-key emeld-mode-map (kbd "M-p")))
+  (should-not (lookup-key emeld-mode-map (kbd "M-N")))
+  (should-not (lookup-key emeld-mode-map (kbd "M-P")))
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld-show-file-meta nil
+                emeld-show-same t
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (same (emeld-node-create :name "same.txt" :parent root
+                                    :left-path "/x/same" :right-path "/y/same"
+                                    :diff-status 'same))
+           (dir (emeld-node-create :name "dir" :is-dir t :parent root
+                                   :expanded t :diff-status 'different))
+           (inner (emeld-node-create :name "inner.txt" :parent dir
+                                     :left-path "/x/inner" :right-path "/y/inner"
+                                     :diff-status 'different))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a" :right-path "/y/a"
+                                 :diff-status 'different))
+           (binary (emeld-node-create :name "binary.bin" :parent root
+                                      :left-path "/x/bin" :right-path "/y/bin"
+                                      :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b" :right-path "/y/b"
+                                 :diff-status 'different))
+           (c (emeld-node-create :name "c.txt" :parent root
+                                 :left-path "/x/c" :right-path "/y/c"
+                                 :diff-status 'different)))
+      (setf (emeld-node-inline-diff a)
+            (list "--- a/a.txt" "+++ b/a.txt"
+                  "@@ -1 +1 @@" "-old" "+new"
+                  "@@ -8 +8 @@" "-x" "+y")
+            (emeld-node-inline-diff binary)
+            (list "Binary files a/bin and b/bin differ")
+            (emeld-node-children dir) (list inner)
+            (emeld-node-children root) (list same dir a binary b c)
+            emeld--root-node root)
+      (emeld--render)
+      (goto-char (point-min))
+      ;; Directory and identical rows are skipped; the first stop is inner.
+      (emeld-next-section)
+      (should (eq inner (emeld--current-node)))
+      (emeld-next-section)
+      (should (eq a (emeld--current-node)))
+      ;; The open peek's hunk headers are stops.
+      (emeld-next-section)
+      (should (eq a (emeld--current-node)))
+      (should (= 2 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-next-section)
+      (should (= 5 (get-text-property (point) 'emeld-inline-diff-index)))
+      ;; The binary notice is not a hunk stop, but its file row is.
+      (emeld-next-section)
+      (should (eq binary (emeld--current-node)))
+      (emeld-next-section)
+      (should (eq b (emeld--current-node)))
+      (emeld-next-section)
+      (should (eq c (emeld--current-node)))
+      (emeld-next-section)
+      (should (eq c (emeld--current-node)))
+      ;; Backwards: b, binary, a's last hunk, a's first hunk, a's row, inner.
+      (emeld-previous-section)
+      (should (eq b (emeld--current-node)))
+      (emeld-previous-section)
+      (should (eq binary (emeld--current-node)))
+      (emeld-previous-section)
+      (should (eq a (emeld--current-node)))
+      (should (= 5 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-previous-section)
+      (should (= 2 (get-text-property (point) 'emeld-inline-diff-index)))
+      (emeld-previous-section)
+      (should (eq a (emeld--current-node)))
+      (should-not (get-text-property (point) 'emeld-inline-diff-index))
+      (emeld-previous-section)
+      (should (eq inner (emeld--current-node)))
+      (emeld-previous-section)
+      (should (eq inner (emeld--current-node))))))
+
+(ert-deftest emeld-reset-view-restores-tree ()
+  "Resetting closes peeks, unhides, widens, unfolds and restores layout."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths '("gone.txt")
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil
+                emeld--narrow-pattern "mod"
+                emeld--narrow-glob-p nil
+                emeld--narrow-kept (make-hash-table :test #'equal)
+                emeld--git-commit-expanded t
+                emeld-indent-offset 7
+                emeld-column-ratio 40
+                emeld-tree-density 'compact)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (dir  (emeld-node-create :name "sub" :is-dir t :parent root
+                                    :expanded t :scanned t
+                                    :diff-status 'different))
+           (mod  (emeld-node-create :name "mod.txt" :parent dir
+                                    :left-path "/x/sub/mod.txt"
+                                    :right-path "/y/sub/mod.txt"
+                                    :diff-status 'different))
+           (lazy (emeld-node-create :name "lazy" :is-dir t :parent root
+                                    :expanded nil :scanned nil
+                                    :diff-status 'unscanned)))
+      (setf (emeld-node-inline-diff mod) (list "@@ -1 +1 @@" "-old" "+new")
+            (emeld-node-children dir) (list mod)
+            (emeld-node-children root) (list dir lazy)
+            emeld--root-node root)
+      (emeld--render)
+      ;; Put point on mod's peek, then simulate a collapsed ancestor.
+      (goto-char (emeld--inline-diff-line-pos mod 1))
+      (should (emeld-node-inline-diff mod))
+      (setf (emeld-node-expanded dir) nil)
+      (emeld-reset-view)
+      (should-not (emeld-node-inline-diff mod))
+      (should-not emeld--hidden-paths)
+      (should-not emeld--narrow-pattern)
+      (should-not emeld--narrow-kept)
+      (should-not emeld--git-commit-expanded)
+      (should (emeld-node-expanded root))
+      (should (emeld-node-expanded dir))
+      ;; An unscanned depth-limited directory stays folded.
+      (should-not (emeld-node-expanded lazy))
+      (should (= 2 emeld-indent-offset))
+      (should (= 50 emeld-column-ratio))
+      (should (eq 'wide emeld-tree-density))
+      ;; Point follows the node it was on, now on its file row.
+      (should (eq mod (emeld--current-node))))))
+
+(ert-deftest emeld-reset-expansion-git-mode ()
+  "Git-mode reset expands changed dirs and collapses unchanged ones."
+  (with-temp-buffer
+    (setq-local emeld--git-mode t)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded nil))
+           (changed (emeld-node-create :name "changed" :is-dir t :parent root
+                                       :expanded nil :diff-status 'different))
+           (same (emeld-node-create :name "same" :is-dir t :parent root
+                                    :expanded t :diff-status 'same))
+           (lazy (emeld-node-create :name "lazy" :is-dir t :parent root
+                                    :expanded t :scanned nil
+                                    :diff-status 'unscanned)))
+      (setf (emeld-node-children root) (list changed same lazy)
+            emeld--root-node root)
+      (emeld--reset-expansion)
+      (should (emeld-node-expanded root))
+      (should (emeld-node-expanded changed))
+      (should-not (emeld-node-expanded same))
+      (should-not (emeld-node-expanded lazy)))))
+
+(ert-deftest emeld-toggle-inline-diff-collapse-returns-to-name ()
+  "Collapsing from inside a peek returns point to the file's name."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (mod (emeld-node-create :name "mod.txt" :parent root
+                                   :left-path "/x/mod.txt"
+                                   :right-path "/y/mod.txt"
+                                   :diff-status 'different))
+           (gone (emeld-node-create :name "deleted.txt" :parent root
+                                    :right-path "/y/deleted.txt"
+                                    :diff-status 'right-only)))
+      (setf (emeld-node-inline-diff mod)
+            (list "--- a/mod.txt" "+++ b/mod.txt"
+                  "@@ -1 +1 @@" "-old" "+new")
+            (emeld-node-inline-diff gone)
+            (list "@@ -0,0 +1 @@" "+gone")
+            (emeld-node-children root) (list mod gone)
+            emeld--root-node root)
+      (emeld--render)
+      ;; Modified file: collapsing from the hunk body lands on the left name.
+      (goto-char (emeld--inline-diff-line-pos mod 3))
+      (should (get-text-property (point) 'emeld-inline-diff))
+      (emeld-toggle-inline-diff)
+      (should-not (emeld-node-inline-diff mod))
+      (should (eq mod (emeld--current-node)))
+      (should (looking-at-p "mod\\.txt"))
+      ;; Right-only file: its name only exists on the right.
+      (goto-char (emeld--inline-diff-line-pos gone 1))
+      (emeld-toggle-inline-diff)
+      (should-not (emeld-node-inline-diff gone))
+      (should (eq gone (emeld--current-node)))
+      (should (looking-at-p "deleted\\.txt")))))
+
+(ert-deftest emeld-inline-expand-command ()
+  "`emeld-inline-expand' peeks files and toggles directories."
+  (should (eq (lookup-key emeld-mode-map (kbd "SPC")) #'emeld-inline-expand))
+  (let ((left (make-temp-file "emeld-inline-left-" t))
+        (right (make-temp-file "emeld-inline-right-" t)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "mod.txt" left)
+            (insert "old\n"))
+          (with-temp-file (expand-file-name "mod.txt" right)
+            (insert "new\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+                   (dir (emeld-node-create :name "sub" :parent root :is-dir t
+                                           :expanded t :diff-status 'different))
+                   (file (emeld-node-create
+                          :name "mod.txt" :parent root
+                          :left-path (expand-file-name "mod.txt" left)
+                          :right-path (expand-file-name "mod.txt" right)
+                          :diff-status 'different)))
+              (setf (emeld-node-children root) (list dir file)
+                    emeld--root-node root)
+              (emeld--render)
+              ;; On a file, SPC opens and closes the inline diff peek.
+              (goto-char (emeld--jump-row file))
+              (emeld-inline-expand)
+              (should (emeld-node-inline-diff file))
+              (emeld-inline-expand)
+              (should-not (emeld-node-inline-diff file))
+              ;; On a directory, SPC still toggles expansion.
+              (goto-char (emeld--jump-row dir))
+              (emeld-inline-expand)
+              (should-not (emeld-node-expanded dir))
+              (emeld-inline-expand)
+              (should (emeld-node-expanded dir)))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-render-reanchors-tab-bar-markers ()
+  "A render keeps tab-bar history point markers on their node rows."
+  (require 'tab-bar)
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a" :right-path "/y/a"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b" :right-path "/y/b"
+                                 :diff-status 'different)))
+      (setf (emeld-node-children root) (list a b)
+            emeld--root-node root)
+      (emeld--render)
+      (goto-char (emeld--jump-row b))
+      (emeld--move-to-node-name nil)
+      (let ((marker (point-marker))
+            (pos (point)))
+        (let ((tab-bar-history-old (list (cons 'wc-point marker)))
+              (tab-bar-history-back (make-hash-table :test #'eq))
+              (tab-bar-history-forward (make-hash-table :test #'eq)))
+          (puthash (selected-frame)
+                   (list (list (cons 'wc-point marker)))
+                   tab-bar-history-back)
+          ;; The render erases the buffer; the marker must land back on b.
+          (emeld--render)
+          (should (= pos (marker-position marker)))
+          (goto-char marker)
+          (should (eq b (emeld--current-node)))
+          (should (looking-at-p "b\\.txt")))))))
+
 (ert-deftest emeld-jump-candidates-respect-filters ()
   "Jump candidates honour status toggles, shows and session hides."
   (with-temp-buffer
@@ -975,6 +1513,184 @@ Peek lines are skipped (they carry the file's node property too)."
             (push (emeld--node-relpath node) out)))
         (forward-line 1)))
     (nreverse out)))
+
+(defun emeld-test--scan-tree (left right)
+  "Build and return an emeld root node by diffing LEFT and RIGHT.
+The caller must have set the comparison roots and display toggles."
+  (let ((root (emeld-node-create
+               :name "root" :is-dir t :expanded t
+               :left-path (file-name-as-directory left)
+               :right-path (file-name-as-directory right))))
+    (setf (emeld-node-children root)
+          (emeld--entries-to-nodes
+           (emeld--diff-subdir-entries left right) "" root))
+    root))
+
+(ert-deftest emeld-rescan-subtree-directory ()
+  "Rescanning a directory updates that subtree and preserves expansion."
+  (should (eq (lookup-key emeld-mode-map (kbd "C-c C-g"))
+              #'emeld-rescan-subtree))
+  (let ((left (make-temp-file "emeld-rescan-l" t))
+        (right (make-temp-file "emeld-rescan-r" t)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "sub/deep" left) t)
+          (make-directory (expand-file-name "sub/deep" right) t)
+          (with-temp-file (expand-file-name "sub/deep/a.txt" left)
+            (insert "same\n"))
+          (with-temp-file (expand-file-name "sub/deep/a.txt" right)
+            (insert "same\n"))
+          (with-temp-file (expand-file-name "other.txt" left)
+            (insert "left\n"))
+          (with-temp-file (expand-file-name "other.txt" right)
+            (insert "right\n"))
+          (with-temp-file (expand-file-name "outside.txt" left)
+            (insert "same\n"))
+          (with-temp-file (expand-file-name "outside.txt" right)
+            (insert "same\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (let* ((sub (emeld--find-node "sub"))
+                   (deep (emeld--find-node "sub/deep"))
+                   (outside (emeld--find-node "outside.txt")))
+              (setf (emeld-node-expanded deep) nil)
+              (emeld--render)
+              (should (eq 'same (emeld-node-diff-status sub)))
+              (goto-char (emeld--jump-row sub))
+              (with-temp-file (expand-file-name "sub/deep/a.txt" right)
+                (insert "changed\n"))
+              (emeld-rescan-subtree)
+              (should (eq sub (emeld--current-node)))
+              (should (eq 'different (emeld-node-diff-status sub)))
+              (should (eq 'different (emeld-node-diff-status
+                                      (emeld--find-node "sub/deep/a.txt"))))
+              (should-not (emeld-node-expanded (emeld--find-node "sub/deep")))
+              (should (eq outside (emeld--find-node "outside.txt")))
+              (should (eq 'same (emeld-node-diff-status outside))))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-rescan-subtree-file ()
+  "Rescanning a file re-checks its status and removes it when gone."
+  (let ((left (make-temp-file "emeld-rescan-fl" t))
+        (right (make-temp-file "emeld-rescan-fr" t)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "f.txt" left) (insert "same\n"))
+          (with-temp-file (expand-file-name "f.txt" right) (insert "same\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (let ((file (emeld--find-node "f.txt")))
+              (emeld--render)
+              (goto-char (emeld--jump-row file))
+              (with-temp-file (expand-file-name "f.txt" right)
+                (insert "changed\n"))
+              (emeld-rescan-subtree)
+              (should (eq file (emeld--current-node)))
+              (should (eq 'different (emeld-node-diff-status file)))
+              (with-temp-file (expand-file-name "f.txt" right)
+                (insert "same\n"))
+              (emeld-rescan-subtree)
+              (should (eq 'same (emeld-node-diff-status file)))
+              (delete-file (expand-file-name "f.txt" left))
+              (delete-file (expand-file-name "f.txt" right))
+              (emeld-rescan-subtree)
+              (should-not (emeld--find-node "f.txt")))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-rescan-subtree-one-sided-directory ()
+  "A one-sided subtree is re-listed and becomes both-sided when possible."
+  (let ((left (make-temp-file "emeld-rescan-ol" t))
+        (right (make-temp-file "emeld-rescan-or" t)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "only" left) t)
+          (with-temp-file (expand-file-name "only/a.txt" left) (insert "a\n"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (let ((only (emeld--find-node "only")))
+              (emeld--render)
+              (goto-char (emeld--jump-row only))
+              (with-temp-file (expand-file-name "only/b.txt" left) (insert "b\n"))
+              (delete-file (expand-file-name "only/a.txt" left))
+              (emeld-rescan-subtree)
+              (should (eq only (emeld--current-node)))
+              (should (eq 'left-only (emeld-node-diff-status only)))
+              (should-not (emeld--find-node "only/a.txt"))
+              (should (eq 'left-only (emeld-node-diff-status
+                                      (emeld--find-node "only/b.txt"))))
+              ;; The missing side appears: the same node becomes both-sided.
+              (make-directory (expand-file-name "only" right))
+              (with-temp-file (expand-file-name "only/b.txt" right) (insert "b\n"))
+              (emeld-rescan-subtree)
+              (should (eq 'same (emeld-node-diff-status only)))
+              (should (equal (expand-file-name "only" right)
+                             (emeld-node-right-path only))))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-rescan-subtree-full-fallback ()
+  "Prefix, root, and git mode use the full rescan."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil
+                emeld--root-node (emeld-node-create :name "root"
+                                                    :is-dir t :expanded t))
+    (emeld--render)
+    (goto-char (emeld--jump-row emeld--root-node))
+    (let ((calls 0))
+      (cl-letf (((symbol-function 'emeld-rescan)
+                 (lambda () (cl-incf calls))))
+        (emeld-rescan-subtree '(4))    ; prefix argument
+        (should (= 1 calls))
+        (emeld-rescan-subtree)         ; root node
+        (should (= 2 calls))
+        (setq-local emeld--git-mode t)
+        (emeld-rescan-subtree)         ; git mode
+        (should (= 3 calls))))))
 
 (ert-deftest emeld-narrow-scopes-the-tree ()
   "Narrowing keeps matches and ancestors and scopes counts and candidates."
@@ -1475,6 +2191,90 @@ Comparing from another dired buffer pairs it with that directory."
               ;; Newest entry first: b.txt was copied last.
               (should (equal (expand-file-name "b.txt" right)
                              (plist-get (car emeld--op-log) :dest))))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-copy-file-directional ()
+  "`a' copies left→right and `b' right→left, leaving marks untouched."
+  (should (eq (lookup-key emeld-mode-map (kbd "a")) #'emeld-copy-left-to-right))
+  (should (eq (lookup-key emeld-mode-map (kbd "b")) #'emeld-copy-right-to-left))
+  (let* ((left (make-temp-file "emeld-aL" t))
+         (right (make-temp-file "emeld-aR" t))
+         (lf (expand-file-name "f.txt" left))
+         (rf (expand-file-name "f.txt" right))
+         (nf (expand-file-name "new.txt" left)))
+    (unwind-protect
+        (progn
+          (with-temp-file lf (insert "left\n"))
+          (with-temp-file rf (insert "right\n"))
+          (with-temp-file nf (insert "created\n"))
+          (with-temp-buffer
+            (setq-local emeld--git-mode nil
+                        emeld-copy-method 'builtin
+                        emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--op-log nil
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same t
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t)
+            (let* ((root (emeld-node-create :name "" :is-dir t :expanded t))
+                   (node (emeld-node-create :name "f.txt" :parent root
+                                            :left-path lf :right-path rf
+                                            :diff-status 'different))
+                   (new (emeld-node-create :name "new.txt" :parent root
+                                           :left-path nf
+                                           :diff-status 'left-only)))
+              (setf (emeld-node-children root) (list node new)
+                    (emeld-node-inline-diff new)
+                    (list "--- a/new.txt" "+++ b/new.txt"
+                          "@@ -0,0 +1 @@" "+created")
+                    emeld--root-node root)
+              (emeld--render)
+              ;; A one-sided file's peek has no hunk: a copies it whole.
+              (goto-char (emeld--inline-diff-line-pos new 3))
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-copy-left-to-right))
+              (while (timerp emeld--copy-timer)
+                (timer-event-handler emeld--copy-timer))
+              (should (equal "created\n"
+                             (with-temp-buffer
+                               (insert-file-contents (expand-file-name "new.txt" right))
+                               (buffer-string))))
+              (should-not (emeld-node-inline-diff new))
+              (emeld--set-mark "f.txt" 'left t)
+              ;; a: left → right, overwriting the right file.
+              (goto-char (emeld--jump-row node))
+              (emeld--move-to-node-name nil)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-copy-left-to-right))
+              (while (timerp emeld--copy-timer)
+                (timer-event-handler emeld--copy-timer))
+              (should (equal "left\n"
+                             (with-temp-buffer
+                               (insert-file-contents rf)
+                               (buffer-string))))
+              (should (emeld--marked-side-p "f.txt" 'left))
+              (should (eq 'copy (plist-get (car emeld--op-log) :type)))
+              ;; b: right → left.
+              (with-temp-file rf (insert "new right\n"))
+              (setf (emeld-node-diff-status node) 'different)
+              (emeld--render)
+              (goto-char (emeld--jump-row node))
+              (emeld--move-to-node-name nil)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-copy-right-to-left))
+              (while (timerp emeld--copy-timer)
+                (timer-event-handler emeld--copy-timer))
+              (should (equal "new right\n"
+                             (with-temp-buffer
+                               (insert-file-contents lf)
+                               (buffer-string))))
+              (should (emeld--marked-side-p "f.txt" 'left)))))
       (delete-directory left t)
       (delete-directory right t))))
 
@@ -2187,7 +2987,7 @@ re-checks with `--numstat' and drops the empty ones."
               (search-forward "-TWO")
               (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
                         ((symbol-function 'emeld--render) (lambda () nil)))
-                (emeld-copy-hunk))
+                (emeld-copy-left-to-right))
               (should (equal "one\ntwo\nthree\n"
                              (with-temp-buffer
                                (insert-file-contents rf)
@@ -2591,10 +3391,19 @@ duplicate-blocks.txt and the no-newline.txt tail."
               ;; multi-hunk.txt peeks as three separate hunks.
               (let* ((node (emeld--find-node "multi-hunk.txt"))
                      (lines (mapcar #'substring-no-properties
-                                    (emeld--inline-diff-lines node))))
-                (should (= 3 (seq-count (lambda (line)
-                                          (string-prefix-p "@@" line))
-                                        lines))))
+                                    (emeld--inline-diff-lines node)))
+                     (starts (emeld--inline-diff-hunk-starts lines)))
+                (should (= 3 (length starts)))
+                ;; Hunk navigation stops at each header in order, opening the
+                ;; peek from the file row, then crosses into the next changed file.
+                (goto-char (emeld--jump-row node))
+                (emeld-next-hunk)
+                (should (eq node (emeld--current-node)))
+                (dolist (start starts)
+                  (should (= start (get-text-property
+                                    (point) 'emeld-inline-diff-index)))
+                  (emeld-next-hunk))
+                (should-not (eq node (emeld--current-node))))
               ;; Jump candidates cover changed files, not identical ones.
               (let ((candidates (mapcar #'emeld--node-relpath
                                         (emeld--collect-jump-files emeld--root-node))))

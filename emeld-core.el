@@ -40,7 +40,7 @@
 ;; mode keymap/transient; declare those entry points so core compiles alone.
 (declare-function emeld--start-git-diff "emeld-git" (buf))
 (declare-function emeld--build-git-tree "emeld-git" (buf entries))
-(declare-function emeld--insert-git-commit-block "emeld-git" ())
+(declare-function emeld--insert-git-commit-block "emeld-git" (&optional total-width))
 (declare-function emeld--git-action "emeld-git" (node on-left))
 (declare-function emeld--git-soft-diff "emeld-git" (node))
 (declare-function emeld--git-blob-buffer "emeld-git" (rev relpath))
@@ -2812,18 +2812,19 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "B")   #'emeld-dired-right)
     (define-key map (kbd "g")   #'emeld-redraw)
     (define-key map (kbd "G")   #'emeld-rescan)
+    (define-key map (kbd "C-c C-g") #'emeld-rescan-subtree)
+    (define-key map (kbd "C-c C-r") #'emeld-reset-view)
     (define-key map (kbd "k")   #'emeld-stop-scan)
     (define-key map (kbd "R")   #'emeld-toggle-mirror)
     (define-key map (kbd "W")   #'emeld-swap-panes)
-    (define-key map (kbd "n")   #'emeld-next-line)
-    (define-key map (kbd "p")   #'emeld-previous-line)
+    (define-key map (kbd "n")   #'emeld-next-section)
+    (define-key map (kbd "p")   #'emeld-previous-section)
     (define-key map (kbd "j")   #'emeld-jump-to-file)
-    (define-key map (kbd "M-n") #'emeld-next-change)
-    (define-key map (kbd "M-p") #'emeld-previous-change)
     (define-key map (kbd "o")   #'emeld-jump-other-side)
     (define-key map (kbd "P")   #'emeld-format-patch)
     (define-key map (kbd "C")   #'emeld-copy)
-    (define-key map (kbd "a")   #'emeld-copy-hunk)
+    (define-key map (kbd "a")   #'emeld-copy-left-to-right)
+    (define-key map (kbd "b")   #'emeld-copy-right-to-left)
     (define-key map (kbd "w")   #'emeld-copy-path-at-point)
     (define-key map (kbd "x")   #'emeld-delete)
     (define-key map (kbd "D")   #'emeld-delete-at-point)
@@ -2831,7 +2832,7 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "c")   #'emeld-git-toggle-commit-message)
     (define-key map (kbd ",")   #'emeld-git-history-older)
     (define-key map (kbd ".")   #'emeld-git-history-newer)
-    (define-key map (kbd "SPC") #'emeld-soft-diff)
+    (define-key map (kbd "SPC") #'emeld-inline-expand)
     (define-key map (kbd "m")   #'emeld-mark)
     (define-key map (kbd "u")   #'emeld-unmark)
     (define-key map (kbd "U")   #'emeld-unmark-all)
@@ -3074,8 +3075,8 @@ after point.  Returns nil when no changed file row follows."
 
 (defun emeld--change-move (dir count)
   "Move to the next changed file row in direction DIR, COUNT times.
-Aligns to the node name on the side point starts on, like
-`emeld-next-line'.  Echoes a note when fewer than COUNT changes remain."
+Keeps point on the side it starts on.  Echoes a note when fewer than
+COUNT changes remain."
   (let* ((width (emeld--effective-column-width))
          (on-right (>= (current-column) width))
          (n (max 1 (or count 1)))
@@ -3329,6 +3330,34 @@ callers redisplay.  A directory is expanded when its `diff-status' is not
       (dolist (child (emeld-node-children emeld--root-node))
         (walk child)))))
 
+(defun emeld--reset-expansion ()
+  "Restore the scan's default expansion under `emeld--root-node'.
+In directory mode every scanned directory is expanded, matching a fresh
+scan.  In git mode directories containing changes are expanded and
+unchanged ones collapsed (see `emeld--set-expanded-changes').  Directories
+a depth-limited scan left unscanned stay folded: expanding them without
+enumerating their contents would only draw an empty shell.  Does not
+render; callers redisplay."
+  (when emeld--root-node
+    (setf (emeld-node-expanded emeld--root-node) t)
+    (if emeld--git-mode
+        (emeld--set-expanded-changes)
+      (emeld--walk-set-expanded emeld--root-node t))
+    (cl-labels ((collapse-unscanned (node)
+                  (when (and (emeld-node-is-dir node)
+                             (not (emeld-node-scanned node)))
+                    (setf (emeld-node-expanded node) nil))
+                  (dolist (child (emeld-node-children node))
+                    (collapse-unscanned child))))
+      (collapse-unscanned emeld--root-node))))
+
+(defun emeld--clear-inline-diffs (node)
+  "Close every inline-diff peek under NODE."
+  (when (emeld-node-inline-diff node)
+    (setf (emeld-node-inline-diff node) nil))
+  (dolist (child (emeld-node-children node))
+    (emeld--clear-inline-diffs child)))
+
 (defun emeld-cycle-subtree ()
   "Cycle the subtree at point through FOLDED → DIRS → SUBTREE, `org-mode' style.
 
@@ -3442,6 +3471,40 @@ or after resizing the window or frame.  For a fresh comparison use
            emeld-indent-offset emeld-column-ratio (- 100 emeld-column-ratio)
            emeld-tree-density))
 
+(defun emeld-reset-view ()
+  "Restore the tree to its starting view.
+Closes every inline-diff peek opened by \\[emeld-toggle-inline-diff] or
+hunk navigation, clears this session's hidden nodes
+\\(`emeld-hide-at-point'), removes any narrowing (`emeld-narrow'),
+restores the scan's default directory expansion — unscanned directories
+from a depth-limited scan stay folded — collapses the git commit-message
+block, and resets the layout metrics like `emeld-redraw'.  Point is
+preserved when its node is still visible.
+
+Marks, status toggles, content filters and the comparison itself are left
+alone.  Use \\[emeld-unmark-all] to clear marks, \\[emeld-widen] to only
+remove narrowing, or \\[emeld-rescan] for a fresh scan."
+  (interactive)
+  (unless emeld--root-node
+    (user-error "No comparison loaded"))
+  (let ((node (get-text-property (point) 'emeld-node))
+        (on-right (and emeld--column-width
+                       (>= (current-column) emeld--column-width))))
+    (emeld--clear-inline-diffs emeld--root-node)
+    (setq emeld--hidden-paths nil
+          emeld--narrow-pattern nil
+          emeld--narrow-glob-p nil
+          emeld--narrow-kept nil
+          emeld--git-commit-expanded nil)
+    (emeld--reset-expansion)
+    (emeld--reset-display-var 'emeld-indent-offset)
+    (emeld--reset-display-var 'emeld-column-ratio)
+    (emeld--reset-display-var 'emeld-tree-density)
+    ;; Point may have been deep inside a now-closed peek; snap back to the
+    ;; node's name on the side it started on.
+    (emeld--render-and-snap node on-right))
+  (message "Tree view reset (peeks closed, hidden restored, narrow cleared, layout defaults)"))
+
 (defun emeld-refresh (&optional _ignore-auto _noconfirm)
   "Refresh the comparison asynchronously.
 Uses `make-process' to run `diff -rq' as an OS-level async process, so
@@ -3532,7 +3595,7 @@ Directories that have newly appeared since — e.g. a subtree revealed by
 toggling `emeld-respect-gitignore' off — keep their default-expanded state,
 so the new content is shown rather than silently folded (matching a first
 scan, where everything starts expanded)."
-  (when emeld--saved-expanded
+  (when (or emeld--saved-expanded emeld--saved-dirs)
     (dolist (child (emeld-node-children node))
       (when (emeld-node-is-dir child)
         (let ((rel (emeld--node-relpath child)))
@@ -3550,6 +3613,23 @@ scan, where everything starts expanded)."
         (setq paths (nconc (emeld--collect-dirs child) paths))))
     paths))
 
+(defun emeld--one-sided-entries (side-path status)
+  "Return recursive (REL-PATH . STATUS) entries under SIDE-PATH.
+REL-PATH is relative to SIDE-PATH.  STATUS is the node status for
+every entry, normally `left-only' or `right-only'."
+  (let ((base-dir (file-name-as-directory (expand-file-name side-path)))
+        (entries nil))
+    (dolist (file (directory-files-recursively side-path "" t))
+      (let* ((abs-file (expand-file-name file))
+             (rel (if (string-prefix-p base-dir abs-file)
+                      (substring abs-file (length base-dir))
+                    abs-file)))
+        (when (string-prefix-p "/" rel)
+          (setq rel (substring rel 1)))
+        (unless (string-empty-p rel)
+          (push (cons rel status) entries))))
+    entries))
+
 (defun emeld--maybe-populate-lazy-dir (node)
   "Populate NODE's children when it is a lazy directory not yet enumerated.
 A one-sided directory is filled by listing the side that exists; a
@@ -3564,22 +3644,8 @@ filled by diffing the subtree.  Return non-nil when NODE was populated."
                (side-path (if (eq status 'left-only)
                               (emeld-node-left-path node)
                             (emeld-node-right-path node)))
-               ;; Strip side-path itself, not the comparison root: entries must be
-               ;; relative to NODE, otherwise the full path-from-root gets nested
-               ;; under NODE producing a duplicated subtree.
-               (base-dir (file-name-as-directory (expand-file-name side-path)))
                (node-rel (emeld--node-relpath node))
-               (sub-files (directory-files-recursively side-path "" t))
-               (entries nil))
-          (dolist (f sub-files)
-            (let* ((abs-f (expand-file-name f))
-                   (rel (if (string-prefix-p base-dir abs-f)
-                            (substring abs-f (length base-dir))
-                          abs-f)))
-              (when (string-prefix-p "/" rel)
-                (setq rel (substring rel 1)))
-              (unless (string-empty-p rel)
-                (push (cons rel status) entries))))
+               (entries (emeld--one-sided-entries side-path status)))
           (setf (emeld-node-children node)
                 (emeld--entries-to-nodes entries node-rel node))
           (setq populated t)))
@@ -3627,6 +3693,149 @@ mark; one that still has unscanned descendants stays `unscanned'."
                       (t 'same))))
         (setf (emeld-node-scanned p) (not any-unscanned)))
       (setq p (emeld-node-parent p)))))
+
+(defun emeld--node-abs-path (node side)
+  "Return NODE's absolute path on SIDE, derived from the comparison root.
+SIDE is `left' or `right'.  Unlike the node's stored path, this also works
+for a side the node currently has no path for, so a rescan can notice that
+the other side has appeared."
+  (let ((root (if (eq side 'left) emeld--left-root emeld--right-root)))
+    (when root
+      (let ((rel (emeld--node-relpath node)))
+        (if (string-empty-p rel)
+            (file-name-as-directory (expand-file-name root))
+          (concat (file-name-as-directory (expand-file-name root)) rel))))))
+
+(defun emeld--rescan-directory-node (node left right)
+  "Re-diff NODE's directory between LEFT and RIGHT, rebuilding its children.
+NODE is a directory node; LEFT and RIGHT are the absolute paths on each
+side, or nil when that side is absent.  At least one must name a directory.
+Expansion is preserved and ancestor statuses are recomputed; the caller
+renders."
+  (let* ((rel (emeld--node-relpath node))
+         (left-dir (and left (file-directory-p left)))
+         (right-dir (and right (file-directory-p right)))
+         (saved (emeld--collect-expanded node))
+         (saved-dirs (emeld--collect-dirs node)))
+    (unless (or left-dir right-dir)
+      (user-error "Directory no longer exists on either side"))
+    (if (and left-dir right-dir)
+        (let ((entries (emeld--diff-subdir-entries left right)))
+          (setf (emeld-node-left-path node) left
+                (emeld-node-right-path node) right
+                (emeld-node-children node)
+                (emeld--entries-to-nodes entries rel node)
+                (emeld-node-scanned node) t
+                (emeld-node-diff-status node)
+                (if (cl-some (lambda (child)
+                               (not (eq (emeld-node-diff-status child) 'same)))
+                             (emeld-node-children node))
+                    'different 'same)))
+      (let* ((status (if left-dir 'left-only 'right-only))
+             (side-path (if left-dir left right))
+             (entries (emeld--one-sided-entries side-path status)))
+        (setf (emeld-node-left-path node) (and left-dir left)
+              (emeld-node-right-path node) (and right-dir right)
+              (emeld-node-children node)
+              (emeld--entries-to-nodes entries rel node)
+              (emeld-node-scanned node) t
+              (emeld-node-diff-status node) status)))
+    (let ((emeld--saved-expanded saved)
+          (emeld--saved-dirs saved-dirs))
+      (emeld--restore-expanded node))
+    (emeld--refresh-ancestor-statuses node)))
+
+(defun emeld--rescan-file-node (node left right)
+  "Re-check NODE's file between LEFT and RIGHT, updating it in place.
+LEFT and RIGHT are the absolute paths on each side, or nil when absent.
+A file that disappeared from both sides is removed from its parent.  An
+open inline diff is recomputed when the files still differ, and dropped
+otherwise.  The caller renders."
+  (let ((left-exists (and left (file-exists-p left)))
+        (right-exists (and right (file-exists-p right))))
+    (when (or (and left-exists (file-directory-p left))
+              (and right-exists (file-directory-p right)))
+      (user-error "Node is no longer a file"))
+    (emeld--invalidate-node-meta node)
+    (cond
+     ((and left-exists right-exists)
+      (let ((same (emeld--file-pair-same-p left right)))
+        (setf (emeld-node-left-path node) left
+              (emeld-node-right-path node) right
+              (emeld-node-diff-status node) (if same 'same 'different))
+        (when (emeld-node-inline-diff node)
+          (setf (emeld-node-inline-diff node)
+                (unless same (emeld--inline-diff-lines node))))))
+     ((or left-exists right-exists)
+      (setf (emeld-node-left-path node) (and left-exists left)
+            (emeld-node-right-path node) (and right-exists right)
+            (emeld-node-diff-status node) (if left-exists 'left-only 'right-only)
+            (emeld-node-inline-diff node) nil))
+     (t
+      (let ((parent (emeld-node-parent node)))
+        (when parent
+          (setf (emeld-node-children parent)
+                (delq node (emeld-node-children parent)))))))
+    (emeld--refresh-ancestor-statuses node)))
+
+(defun emeld-rescan-subtree (&optional arg)
+  "Rescan the file or directory at point.
+On a directory, re-diff only that subtree instead of the whole comparison,
+preserving expansion and point; one-sided directories are re-listed from
+the side that exists.  On a file, re-check its content and status, removing
+it if it disappeared from both sides.
+
+With a prefix ARG, on the root node, or in git mode, fall back to the full
+asynchronous rescan (`emeld-rescan').  A running scan or copy is refused so
+the tree is not mutated underneath it."
+  (interactive "P")
+  (unless emeld--root-node
+    (user-error "No comparison loaded"))
+  (unless emeld--git-mode
+    (emeld--ensure-diff-program))
+  (when (or (memq emeld--status-phase '(running-diff building-tree))
+            (and emeld--scan-process (process-live-p emeld--scan-process)))
+    (user-error "A scan is already running; wait for it or press k to stop it"))
+  (when (emeld--copy-busy-p)
+    (user-error "A copy is in progress; wait for it to finish"))
+  (let ((node (emeld--current-node)))
+    (unless node
+      (user-error "Point is not on a file or directory"))
+    (unless (or emeld--git-mode (and emeld--left-root emeld--right-root))
+      (user-error "Not an Emeld comparison buffer"))
+    ;; A subtree rescanned with identical files hidden omits them from the
+    ;; rebuilt model; force the next "show same" toggle to re-merge.
+    (unless emeld-show-same
+      (setq emeld--cached-full-lines nil))
+    (if (or arg emeld--git-mode (eq node emeld--root-node))
+        (progn
+          (emeld-rescan)
+          (message "Rescanning the whole comparison"))
+      (let* ((left (emeld--node-abs-path node 'left))
+             (right (emeld--node-abs-path node 'right))
+             (left-dir (and left (file-directory-p left)))
+             (right-dir (and right (file-directory-p right))))
+        (cond
+         ((emeld-node-is-dir node)
+          (cond
+           ((or (and left (not left-dir) (file-exists-p left))
+                (and right (not right-dir) (file-exists-p right)))
+            (emeld-rescan)
+            (message "Node type changed; rescanning the whole comparison"))
+           ((or left-dir right-dir)
+            (emeld--rescan-directory-node node left right)
+            (emeld--render)
+            (message "Rescanned subtree %s" (emeld--node-relpath node)))
+           (t
+            (emeld-rescan)
+            (message "Node disappeared; rescanning the whole comparison"))))
+         ((or left-dir right-dir)
+          (emeld-rescan)
+          (message "Node type changed; rescanning the whole comparison"))
+         (t
+          (emeld--rescan-file-node node left right)
+          (emeld--render)
+          (message "Rescanned file %s" (emeld--node-relpath node))))))))
 
 (defun emeld--read-new-root (on-left)
   "Prompt for a new root directory for side ON-LEFT and update the buffer.
@@ -3760,7 +3969,7 @@ resolved against the repo's working tree."
   (emeld--dired-side nil))
 
 (defun emeld-soft-diff ()
-  "Contextual \"just act\" command for SPC (and `=').
+  "Contextual \"just act\" command for `='.
 Do the obvious thing for the node at point:
 
 - on a directory, toggle its expansion;
@@ -3770,9 +3979,10 @@ Do the obvious thing for the node at point:
 
 Unlike \\[emeld-action], this is a preview: the diff or file is only
 displayed, never selected, so point stays in the tree buffer.  Combined
-with \\[emeld-next-line]/\\[emeld-previous-line] to step and
-\\[emeld-jump-other-side] to switch sides, SPC lets you walk the tree and
-preview each node without leaving it."
+with \\[next-line]/\\[previous-line] to step and
+\\[emeld-jump-other-side] to switch sides, `=' lets you walk the tree and
+preview each node without leaving it.  Use \\[emeld-inline-expand] (SPC)
+to keep the preview inside the tree instead."
   (interactive)
   (let ((node (get-text-property (point) 'emeld-node)))
     (if (not node)
@@ -3783,7 +3993,7 @@ preview each node without leaving it."
             (emeld--git-soft-diff node)
         (let ((left (emeld-node-left-path node))
               (right (emeld-node-right-path node)))
-          ;; Display, never select: keep the tree window current so SPC can
+          ;; Display, never select: keep the tree window current so `=' can
           ;; preview successive nodes.  `diff' already uses `display-buffer';
           ;; the file branch uses `find-file-noselect' + `display-buffer'
           ;; instead of `find-file-other-window' for the same reason, and the
@@ -3998,15 +4208,28 @@ unless the peek has more than `emeld-inline-diff-refine-max-spots' spots."
          (not (string-empty-p (string-trim text)))
          (emeld--inline-diff-refine (emeld--inline-diff-faceify text)))))
 
+(defun emeld--render-and-snap (node on-right)
+  "Render and put point on NODE's name, ON-RIGHT selecting the side.
+Falls back to the renderer's normal point preservation when NODE's row
+is no longer displayed (e.g. the node dropped out of the tree)."
+  (emeld--render)
+  (let ((pos (and node (emeld--jump-row node))))
+    (when pos
+      (goto-char pos)
+      (emeld--move-to-node-name on-right))))
+
 (defun emeld-toggle-inline-diff ()
   "Toggle an inline diff preview of the file node at point.
 On a file that differs (or exists on only one side), expand a quick diff
 beneath the row — a Magit-style peek that keeps point in the tree; invoke
-again to collapse.  Changed words within modified lines are highlighted
-like `diff-refine-hunk' (see `emeld-inline-diff-refine-max-spots').
-With the peek open, \\[emeld-copy-hunk] applies the change block at
-point to the other file (a prefix argument reverses the direction).
-Reports a message on a directory or an identical file."
+again to collapse.  Collapsing from inside the peek returns point to the
+file's name (the left name for a modified or left-only file, the right
+name for a right-only one).  Changed words within modified lines are
+highlighted like `diff-refine-hunk' (see
+`emeld-inline-diff-refine-max-spots').  With a modified file's peek
+open, \\[emeld-copy-left-to-right] / \\[emeld-copy-right-to-left] apply
+the change block at point in that direction.  Reports a message on a
+directory or an identical file."
   (interactive)
   (let ((node (get-text-property (point) 'emeld-node)))
     (cond
@@ -4014,14 +4237,38 @@ Reports a message on a directory or an identical file."
      ((emeld-node-is-dir node)
       (message "Inline diff needs a file; TAB cycles a directory"))
      ((emeld-node-inline-diff node)
-      (setf (emeld-node-inline-diff node) nil)
-      (let ((pos (point))) (emeld--render) (goto-char pos)))
+      (let ((in-peek (get-text-property (point) 'emeld-inline-diff))
+            (on-right (and emeld--column-width
+                           (>= (current-column) emeld--column-width))))
+        (setf (emeld-node-inline-diff node) nil)
+        ;; A peek has no side of its own: collapse to the name of the file
+        ;; that actually exists (right for a right-only node), otherwise
+        ;; the left name.  On the row itself, keep the side point was on.
+        (emeld--render-and-snap
+         node
+         (if in-peek
+             (eq (emeld-node-diff-status node) 'right-only)
+           on-right))))
      (t
-      (let ((lines (emeld--inline-diff-lines node)))
+      (let ((on-right (and emeld--column-width
+                           (>= (current-column) emeld--column-width)))
+            (lines (emeld--inline-diff-lines node)))
         (if (null lines)
             (message "Nothing to preview (identical?)")
           (setf (emeld-node-inline-diff node) lines)
-          (let ((pos (point))) (emeld--render) (goto-char pos))))))))
+          (emeld--render-and-snap node on-right)))))))
+
+(defun emeld-inline-expand ()
+  "Expand the node at point inline, keeping point in the tree.
+On a file, toggle the same inline diff peek as
+\\[emeld-toggle-inline-diff].  On a directory, toggle its expansion like
+\\[emeld-toggle-expand]."
+  (interactive)
+  (let ((node (get-text-property (point) 'emeld-node)))
+    (cond
+     ((null node) (message "No node at point"))
+     ((emeld-node-is-dir node) (emeld-toggle-expand))
+     (t (emeld-toggle-inline-diff)))))
 
 (defun emeld--inline-diff-hunk-at (lines index)
   "Return (BEG . END) line indices of the `@@' hunk in LINES containing INDEX.
@@ -4164,7 +4411,7 @@ file's coding system.  The applied block is logged for
 `emeld-undo-last-op', and the file's status and open peek are updated
 in place (the row drops out once nothing differs).  Needs a modified
 file in a directory comparison; one-sided files are whole-file copies
-\(\\[emeld-copy])."
+\(\\[emeld-copy-left-to-right] / \\[emeld-copy-right-to-left])."
   (interactive "P")
   (when emeld--git-mode
     (user-error "Hunk copy is not available when comparing git revisions"))
@@ -4208,6 +4455,247 @@ file in a directory comparison; one-sided files are whole-file copies
                                    :time (current-time)))
               (message "Applied change block to %s" (file-name-nondirectory target))
               (emeld--refresh-node-after-hunk target))))))))
+
+(defun emeld--inline-diff-hunk-starts (lines)
+  "Return the line indices of the `@@' hunk headers in LINES."
+  (let ((index 0)
+        (starts nil))
+    (dolist (line lines (nreverse starts))
+      (when (string-prefix-p "@@" line)
+        (push index starts))
+      (setq index (1+ index)))))
+
+(defun emeld--inline-diff-line-pos (node index)
+  "Return the buffer position of NODE's rendered inline-diff line INDEX.
+Returns nil when that line is not displayed, e.g. because the peek is
+closed or NODE sits in a folded subtree."
+  (save-excursion
+    (goto-char (point-min))
+    (let (pos)
+      (while (and (not pos) (not (eobp)))
+        (when (and (eq (get-text-property (point) 'emeld-node) node)
+                   (eql (get-text-property (point) 'emeld-inline-diff-index)
+                        index))
+          (setq pos (point)))
+        (forward-line 1))
+      pos)))
+
+(defun emeld--hunk-lines-in-node (node)
+  "Return NODE's inline-diff lines when they contain a hunk, else nil.
+A closed peek is opened and the buffer re-rendered only when its diff
+actually has `@@' blocks; hunk-less diffs (a binary file's notice, say)
+are left closed and skipped by hunk navigation."
+  (let ((lines (or (emeld-node-inline-diff node)
+                   (emeld--inline-diff-lines node))))
+    (when (and lines (emeld--inline-diff-hunk-starts lines))
+      (unless (emeld-node-inline-diff node)
+        (setf (emeld-node-inline-diff node) lines)
+        (emeld--render))
+      lines)))
+
+(defun emeld--changed-node-rows ()
+  "Return (POS . NODE) pairs for rendered changed file rows, in buffer order.
+Inline-diff preview lines carry their file's `emeld-node' property too,
+so they are excluded; directories and identical files are not changed
+rows."
+  (save-excursion
+    (goto-char (point-min))
+    (let (rows)
+      (while (not (eobp))
+        (let ((node (get-text-property (point) 'emeld-node)))
+          (when (and node
+                     (not (get-text-property (point) 'emeld-inline-diff))
+                     (emeld--changed-file-p node))
+            (push (cons (point) node) rows)))
+        (forward-line 1))
+      (nreverse rows))))
+
+(defun emeld--hunk-in-rows (rows start dir)
+  "Return (NODE . INDEX) of the nearest hunk in ROWS from START in DIR.
+ROWS comes from `emeld--changed-node-rows'.  Peeks are opened only when
+they contain hunks; files without any are skipped."
+  (let ((i start)
+        (n (length rows))
+        found)
+    (while (and (not found) (>= i 0) (< i n))
+      (let* ((node (cdr (nth i rows)))
+             (lines (emeld--hunk-lines-in-node node))
+             (starts (and lines (emeld--inline-diff-hunk-starts lines))))
+        (if starts
+            (setq found (cons node (if (> dir 0)
+                                       (car starts)
+                                     (car (last starts)))))
+          (setq i (+ i dir)))))
+    found))
+
+(defun emeld--hunk-goto (node index)
+  "Move point onto hunk line INDEX of NODE's rendered inline diff."
+  (let ((pos (emeld--inline-diff-line-pos node index)))
+    (unless pos
+      (user-error "Could not find the hunk in the rendered preview"))
+    (goto-char pos)
+    (when (search-forward "@@" (line-end-position) t)
+      (goto-char (match-beginning 0)))
+    t))
+
+(defun emeld--hunk-move (dir)
+  "Move to the next (DIR 1) or previous (DIR -1) hunk.
+Returns non-nil when point moved.  Hunks are the `@@' blocks of file
+peeks; a closed peek in the direction of travel is opened when it has
+any.  Navigation follows display order, so it crosses file boundaries
+and skips directories, identical files, folded subtrees and hunk-less
+files (e.g. binaries)."
+  (let* ((node (get-text-property (point) 'emeld-node))
+         (index (get-text-property (point) 'emeld-inline-diff-index))
+         (rows (emeld--changed-node-rows))
+         (row-index (and node (cl-position node rows :key #'cdr :test #'eq)))
+         (target nil))
+    (cond
+     ;; Inside an open peek: use the adjacent hunk of this file, or leave
+     ;; for the next/previous changed file when this one has no more.
+     ((and index (emeld-node-inline-diff node))
+      (let* ((starts (emeld--inline-diff-hunk-starts
+                      (emeld-node-inline-diff node)))
+             (next (if (> dir 0)
+                       (cl-find-if (lambda (i) (> i index)) starts)
+                     (cl-find-if (lambda (i) (< i index)) starts :from-end t))))
+        (setq target (if next
+                         (cons node next)
+                       (and row-index
+                            (emeld--hunk-in-rows rows (+ row-index dir) dir))))))
+     ;; On a changed file row: forward enters the file, backward leaves it
+     ;; (the file's own hunks lie below its row).
+     ((and row-index (emeld--changed-file-p node))
+      (setq target (emeld--hunk-in-rows
+                    rows
+                    (if (> dir 0) row-index (1- row-index))
+                    dir)))
+     ;; Any other row: start at the adjacent changed file.
+     (t
+      (let ((start (if (> dir 0)
+                       (cl-position-if (lambda (row) (> (car row) (point)))
+                                       rows)
+                     (cl-position-if (lambda (row) (< (car row) (point)))
+                                     rows :from-end t))))
+        (when start
+          (setq target (emeld--hunk-in-rows rows start dir))))))
+    (when target
+      (emeld--hunk-goto (car target) (cdr target)))))
+
+(defun emeld--hunk-move-many (dir count)
+  "Move DIR-wise through COUNT hunks, reporting when the end is reached."
+  (let ((n (max 1 (or count 1)))
+        (moved 0))
+    (dotimes (_ n)
+      (when (emeld--hunk-move dir)
+        (cl-incf moved)))
+    (unless (= moved n)
+      (message "No more hunks"))
+    moved))
+
+(defun emeld-next-hunk (&optional count)
+  "Move to the next hunk of the inline diffs.
+Hunks are the `@@' change blocks shown by file peeks.  A closed peek in
+the way is opened automatically when its diff has hunks, so this walks
+every hunk of every changed file the current display shows, in tree
+order, crossing file boundaries.  Identical files, folded subtrees and
+hunk-less files (e.g. binaries) are skipped.  With numeric prefix
+COUNT, move that many hunks forward."
+  (interactive "p")
+  (emeld--hunk-move-many 1 count))
+
+(defun emeld-previous-hunk (&optional count)
+  "Move to the previous hunk of the inline diffs.
+See `emeld-next-hunk' for what a hunk is, how closed peeks are opened
+and COUNT."
+  (interactive "p")
+  (emeld--hunk-move-many -1 count))
+
+(defun emeld--next-section-row (dir)
+  "Return (KIND . POS) of the next changed-file or hunk section in DIR.
+KIND is `file' for a changed file row or `hunk' for a `@@' header of an
+open inline diff.  DIR is 1 or -1; the search starts on the following
+line.  Directory rows, identical files, inline-diff body lines and closed
+peeks are skipped."
+  (save-excursion
+    (beginning-of-line)
+    (let ((hunk-cache (make-hash-table :test #'eq))
+          found)
+      (while (and (not found)
+                  (if (> dir 0)
+                      (< (point) (point-max))
+                    (> (point) (point-min))))
+        (forward-line dir)
+        (let* ((bol (line-beginning-position))
+               (node (get-text-property bol 'emeld-node))
+               (index (get-text-property bol 'emeld-inline-diff-index))
+               (hunk-line (and node index
+                               (save-excursion
+                                 (goto-char bol)
+                                 (search-forward "@@" (line-end-position) t)))))
+          (cond
+           ((emeld--changed-row-at-line-p)
+            (setq found (cons 'file bol)))
+           (hunk-line
+            (let ((starts (gethash node hunk-cache 'unset)))
+              (when (eq starts 'unset)
+                (setq starts (emeld--inline-diff-hunk-starts
+                              (emeld-node-inline-diff node)))
+                (puthash node starts hunk-cache))
+              (when (memq index starts)
+                (setq found (cons 'hunk bol))))))))
+      found)))
+
+(defun emeld--section-step (dir)
+  "Move to the next (DIR 1) or previous (DIR -1) visible section.
+Sections are changed file rows and the `@@' headers of open inline diffs.
+Return non-nil when point moved."
+  (let* ((from-hunk (get-text-property (point) 'emeld-inline-diff-index))
+         (on-right (and (not from-hunk)
+                        (>= (current-column) (emeld--effective-column-width))))
+         (target (emeld--next-section-row dir)))
+    (when target
+      (goto-char (cdr target))
+      (if (eq (car target) 'hunk)
+          (progn
+            (when (search-forward "@@" (line-end-position) t)
+              (goto-char (match-beginning 0))))
+        (let ((node (get-text-property (point) 'emeld-node)))
+          (emeld--move-to-node-name
+           (if from-hunk
+               (null (emeld-node-left-path node))
+             on-right))))
+      t)))
+
+(defun emeld--section-move (dir count)
+  "Move DIR-wise through COUNT changed-file/hunk sections."
+  (let ((n (max 1 (or count 1)))
+        (moved 0))
+    (dotimes (_ n)
+      (when (emeld--section-step dir)
+        (cl-incf moved)))
+    (unless (= moved n)
+      (message "No more changes"))
+    moved))
+
+(defun emeld-next-section (&optional count)
+  "Move to the next changed file or hunk of an open inline diff.
+Changed files are modified, left-only and right-only files; directory
+rows, identical files and inline-diff body lines are skipped.  A file's
+`@@' hunk headers are stops while its inline diff is open, so
+\\[emeld-next-section] enters the first hunk from the file row and walks
+the hunks before continuing to the next changed file.  Closed peeks are
+not opened; use \\[emeld-inline-expand] or \\[emeld-cycle-subtree] to
+peek.  Use standard Emacs movement for ordinary line movement.  With
+numeric prefix COUNT, move that many sections."
+  (interactive "p")
+  (emeld--section-move 1 count))
+
+(defun emeld-previous-section (&optional count)
+  "Move to the previous changed file or hunk of an open inline diff.
+See `emeld-next-section' for what counts as a section and COUNT."
+  (interactive "p")
+  (emeld--section-move -1 count))
 
 (defun emeld-ediff ()
   "Run Ediff on the file at point, comparing the left and right sides.
@@ -4623,7 +5111,10 @@ ancestors are then recomputed.  Mutates the tree without rendering."
             (emeld-node-diff-status node)
             (cond ((and left-exists right-exists) 'same)
                   (left-exists 'left-only)
-                  (t 'right-only)))))
+                  (t 'right-only))
+            ;; A whole-file copy makes an open peek stale; drop it so a
+            ;; later render cannot show the pre-copy diff.
+            (emeld-node-inline-diff node) nil)))
     (emeld--recompute-ancestors node)))
 
 (defun emeld--update-after-copy (rels)
@@ -4647,15 +5138,16 @@ located in the tree."
   (or (and emeld--copy-proc (process-live-p emeld--copy-proc))
       (timerp emeld--copy-timer)))
 
-(defun emeld--copy-async (jobs rels mirror)
+(defun emeld--copy-async (jobs rels mirror &optional keep-marks)
   "Copy JOBS via rsync, one at a time, asynchronously.
 JOBS is a list of (SOURCE . DEST-ROOT).  RELS are the relative paths the
 overall sync touched (copies and any deletions already performed); on
 completion only those nodes are updated in place (`emeld--update-after-copy'),
-marks are cleared and a summary is reported.  MIRROR non-nil records that
-destination-only files may have been pruned (not restorable by undo).
-Successful copies are pushed to `emeld--op-log' for `emeld-undo-last-op'.
-rsync output is logged to the hidden buffer ` *emeld-rsync*'."
+the marks are cleared unless KEEP-MARKS is non-nil, and a summary is
+reported.  MIRROR non-nil records that destination-only files may have
+been pruned (not restorable by undo).  Successful copies are pushed to
+`emeld--op-log' for `emeld-undo-last-op'.  rsync output is logged to the
+hidden buffer ` *emeld-rsync*'."
   (when (emeld--copy-busy-p)
     (user-error "A copy is already in progress"))
   (let* ((buf (current-buffer))
@@ -4672,7 +5164,7 @@ rsync output is logged to the hidden buffer ` *emeld-rsync*'."
              ((null remaining)
               (with-current-buffer buf
                 (setq emeld--copy-proc nil)
-                (clrhash emeld--marked-paths)
+                (unless keep-marks (clrhash emeld--marked-paths))
                 (emeld--update-after-copy rels))
               (message "Copied %d/%d node(s) via rsync%s" count total
                        (if (> errors 0)
@@ -4717,7 +5209,7 @@ rsync output is logged to the hidden buffer ` *emeld-rsync*'."
     (message "Copying %d node(s) via rsync..." total)
     (funcall run-next jobs)))
 
-(defun emeld--copy-builtin-async (jobs rels)
+(defun emeld--copy-builtin-async (jobs rels &optional keep-marks)
   "Copy JOBS with the built-in copy, one step at a time, asynchronously.
 The fallback used when rsync is unavailable.  File nodes are copied by
 `emeld--copy-one' in a single step; directory nodes are walked entry by
@@ -4728,9 +5220,9 @@ zero-delay timer; cancelling `emeld--copy-timer' — which
 `emeld--stop-scan' does for a rescan or a buffer kill — aborts the
 chain.  RELS are the relative paths the overall sync touched; on
 completion only those nodes are updated in place
-\(`emeld--update-after-copy'), marks are cleared and a summary is
-reported.  Successful copies are pushed to `emeld--op-log' for
-`emeld-undo-last-op'."
+\(`emeld--update-after-copy'), the marks are cleared unless KEEP-MARKS
+is non-nil, and a summary is reported.  Successful copies are pushed to
+`emeld--op-log' for `emeld-undo-last-op'."
   (when (emeld--copy-busy-p)
     (user-error "A copy is already in progress"))
   (let* ((buf (current-buffer))
@@ -4747,7 +5239,7 @@ reported.  Successful copies are pushed to `emeld--op-log' for
              ((null remaining)
               (with-current-buffer buf
                 (setq emeld--copy-timer nil)
-                (clrhash emeld--marked-paths)
+                (unless keep-marks (clrhash emeld--marked-paths))
                 (emeld--update-after-copy rels))
               (message "Copied %d/%d node(s) using the built-in copy%s" count total
                        (if (> errors 0)
@@ -4933,6 +5425,85 @@ state without the whole tree flashing (see `emeld--update-after-copy')."
        (t (clrhash emeld--marked-paths)
           (emeld--update-after-copy rels)
           (message "Deleted %d node(s) to sync" nd))))))
+
+(defun emeld--copy-file-direction (from-side)
+  "Copy the file at point from FROM-SIDE (`left' or `right') to the other side.
+Prompts, then uses the same asynchronous copy path and undo log as
+`emeld-copy'; unlike `emeld-copy' this copies exactly one file and leaves
+any marks intact.  Directories and git-mode comparisons are refused."
+  (when emeld--git-mode
+    (user-error "Copy is not available when comparing git revisions"))
+  (when (and (eq emeld-copy-method 'rsync)
+             (not (executable-find emeld-rsync-command)))
+    (user-error "`emeld-copy-method' is `rsync' but %s is not on `exec-path'"
+                emeld-rsync-command))
+  (let ((node (get-text-property (point) 'emeld-node)))
+    (cond
+     ((null node)
+      (user-error "No node at point"))
+     ((emeld-node-is-dir node)
+      (user-error "Whole-file copy needs a file; use %s to sync directories"
+                  (substitute-command-keys "\\[emeld-copy]")))
+     (t
+      (let* ((to-side (if (eq from-side 'left) 'right 'left))
+             (source (if (eq from-side 'left)
+                         (emeld-node-left-path node)
+                       (emeld-node-right-path node)))
+             (dest (if (eq from-side 'left)
+                       (emeld-node-right-path node)
+                     (emeld-node-left-path node)))
+             (dest-root (if (eq from-side 'left)
+                            emeld--right-root
+                          emeld--left-root))
+             (name (emeld-node-name node)))
+        (unless source
+          (user-error "No file on the %s side of %s" from-side name))
+        (when (emeld--copy-busy-p)
+          (user-error "A copy is already in progress"))
+        (when (yes-or-no-p
+               (if dest
+                   (format "Overwrite the %s file %s with the %s version? "
+                           to-side name from-side)
+                 (format "Copy %s from %s to %s? " name from-side to-side)))
+          (let ((rel (emeld--rel-from-abs source))
+                (job (cons source dest-root)))
+            (if (emeld--copy-use-rsync-p)
+                (emeld--copy-async (list job) (list rel) nil t)
+              (emeld--copy-builtin-async (list job) (list rel) t)))))))))
+
+(defun emeld--copy-node-at-point (from-side)
+  "Copy the node at point from FROM-SIDE.
+On a line of a modified file's inline-diff peek apply only the change
+block containing point; elsewhere (including a one-sided file's peek)
+copy the whole file."
+  (let ((node (get-text-property (point) 'emeld-node))
+        (index (get-text-property (point) 'emeld-inline-diff-index)))
+    (cond
+     ((null node)
+      (user-error "No node at point"))
+     ;; A one-sided file's peek has no hunk to apply; its whole file is the
+     ;; useful unit, so fall through to the directional copy.
+     ((and index (not (emeld-node-is-dir node))
+           (eq (emeld-node-diff-status node) 'different))
+      (emeld-copy-hunk (eq from-side 'right)))
+     (t
+      (emeld--copy-file-direction from-side)))))
+
+(defun emeld-copy-left-to-right (&optional reverse)
+  "Copy the file at point from left to right, Ediff-style.
+On a file row copy the whole left file over the right one; on a line of
+an inline-diff peek apply only the change block at point.  With a prefix
+argument (REVERSE) copy right to left instead."
+  (interactive "P")
+  (emeld--copy-node-at-point (if reverse 'right 'left)))
+
+(defun emeld-copy-right-to-left (&optional reverse)
+  "Copy the file at point from right to left, Ediff-style.
+On a file row copy the whole right file over the left one; on a line of
+an inline-diff peek apply only the change block at point.  With a prefix
+argument (REVERSE) copy left to right instead."
+  (interactive "P")
+  (emeld--copy-node-at-point (if reverse 'left 'right)))
 
 (defvar-local emeld--op-log nil
   "Stack of undoable file operations in this comparison (newest first).
@@ -5507,17 +6078,145 @@ See `emeld--node-meta-string'."
   (setf (emeld-node-left-meta node) nil
         (emeld-node-right-meta node) nil))
 
+(defun emeld--marker-anchor (pos)
+  "Return an anchor for buffer position POS that survives a re-render.
+On a rendered node or inline-diff line the anchor records the node's
+relative path, the peek line index and the column; elsewhere it records
+the line number and column.  `emeld--restore-marker-anchor' turns it back
+into a buffer position."
+  (save-excursion
+    (goto-char pos)
+    (let ((node (get-text-property (point) 'emeld-node))
+          (index (get-text-property (point) 'emeld-inline-diff-index))
+          (col (current-column))
+          (line (line-number-at-pos)))
+      (if node
+          (list 'node (emeld--node-relpath node) index col line)
+        (list 'line line col)))))
+
+(defun emeld--restore-marker-line (marker line col)
+  "Move MARKER to LINE and COL, clamped to the current buffer."
+  (save-excursion
+    (goto-char (point-min))
+    (forward-line (1- (max 1 (min line (line-number-at-pos (point-max))))))
+    (move-to-column (or col 0))
+    (set-marker marker (point))))
+
+(defun emeld--restore-marker-anchor (marker anchor)
+  "Move MARKER to the position described by ANCHOR.
+See `emeld--marker-anchor'.  A node that no longer exists, and a peek line
+that has been closed, fall back to the saved line."
+  (pcase anchor
+    (`(node ,rel ,index ,col ,line)
+     (let* ((node (emeld--find-node rel))
+            (pos (and node
+                      (or (and index (emeld--inline-diff-line-pos node index))
+                          (emeld--jump-row node)))))
+       (if pos
+           (save-excursion
+             (goto-char pos)
+             (move-to-column (or col 0))
+             (set-marker marker (point)))
+         (emeld--restore-marker-line marker line col))))
+    (`(line ,line ,col)
+     (emeld--restore-marker-line marker line col))))
+
+(defun emeld--tab-bar-point-markers ()
+  "Return `tab-bar' point markers that point into the current buffer.
+`tab-bar-history-back'/`-forward', tab switching and the in-flight history
+entry restore point through such markers; collecting them lets a render
+re-anchor them instead of leaving them clamped at the buffer start."
+  (let (markers)
+    (when (boundp 'tab-bar-history-old)
+      (push (alist-get 'wc-point tab-bar-history-old) markers))
+    (dolist (var '(tab-bar-history-back tab-bar-history-forward))
+      (when (and (boundp var) (hash-table-p (symbol-value var)))
+        (maphash
+         (lambda (_frame entries)
+           (dolist (entry entries)
+             (when (listp entry)
+               (push (alist-get 'wc-point entry) markers))))
+         (symbol-value var))))
+    (dolist (frame (frame-list))
+      (dolist (tab (append (frame-parameter frame 'tabs)
+                           (list (frame-parameter frame 'current-tab))))
+        (when (listp tab)
+          (push (alist-get 'wc-point tab) markers))))
+    (delq nil
+          (mapcar (lambda (marker)
+                    (and (markerp marker)
+                         (eq (marker-buffer marker) (current-buffer))
+                         marker))
+                  markers))))
+
+(defun emeld--tab-bar-marker-anchors ()
+  "Return (MARKER . ANCHOR) for the tab-bar markers into this buffer."
+  (mapcar (lambda (marker)
+            (cons marker (emeld--marker-anchor (marker-position marker))))
+          (emeld--tab-bar-point-markers)))
+
+(defun emeld--reanchor-tab-bar-markers (anchors)
+  "Move the tab-bar markers in ANCHORS back to their anchored positions."
+  (dolist (pair anchors)
+    (emeld--restore-marker-anchor (car pair) (cdr pair))))
+
+(defun emeld--fit-cell (start limit &optional face)
+  "Trim the cell between START and point to LIMIT display columns.
+START is the cell's first character and point is its end; text before
+START (the mark column and tree guides) is never touched.  When the cell
+is wider than LIMIT, its tail is replaced with an ellipsis so the cell
+ends at or before LIMIT.  The ellipsis keeps the face of the last kept
+character, falling back to FACE when that character has none.  Return
+non-nil when the cell was truncated."
+  (let ((end (point)))
+    (when (and (> end start)
+               (> (save-excursion (goto-char end) (current-column)) limit))
+      (let ((budget (- limit (string-width "…"))))
+        (while (and (> end start)
+                    (> (save-excursion (goto-char end) (current-column))
+                       budget))
+          (setq end (1- end)))
+        (let ((ellipsis-face (or (and (> end start)
+                                      (get-text-property (1- end) 'face))
+                                 face)))
+          (delete-region end (point))
+          (goto-char end)
+          (insert (if ellipsis-face
+                      (propertize "…" 'face ellipsis-face)
+                    "…")))
+        t))))
+
+(defun emeld--insert-header-cell (label width)
+  "Insert header LABEL, fitted to WIDTH display columns.
+Truncate overlong labels with an ellipsis and pad short ones with spaces,
+so the two header cells meet at a predictable column.  WIDTH is measured
+from point, not from the beginning of the line."
+  (when (> width 0)
+    (let* ((start (point))
+           (limit (+ (current-column) width)))
+      (insert (propertize label 'face 'emeld-header-face))
+      (emeld--fit-cell start limit 'emeld-header-face)
+      (let ((col (current-column)))
+        (when (< col limit)
+          (insert (make-string (- limit col) ?\s)))))))
+
 (defun emeld--render ()
-  "Render the current visible tree into the comparison buffer, preserving point."
+  "Render the current visible tree into the comparison buffer, preserving point.
+External markers — notably the point markers `tab-bar-history-back'/`-forward'
+save for window configurations — are re-anchored to their node rows after
+the erase, so they survive the render."
   (let* ((inhibit-read-only t)
          (inhibit-modification-hooks t)
          (current-node (emeld--current-node))
          (current-col (current-column))
          (target-path (and current-node (emeld--node-relpath current-node)))
          (target-is-dir (and current-node (emeld-node-is-dir current-node)))
-         (fallback-line (line-number-at-pos)))
+         (fallback-line (line-number-at-pos))
+         (tab-bar-anchors (emeld--tab-bar-marker-anchors))
+         (win-width (window-width)))
+
     
-    (setq emeld--column-width (/ (* (window-width) emeld-column-ratio) 100))
+    (setq emeld--column-width (/ (* win-width emeld-column-ratio) 100))
     ;; Refresh the narrow's kept set against the current tree, so it stays
     ;; correct after rescans, lazy population and copies.
     (emeld--narrow-update)
@@ -5550,24 +6249,25 @@ See `emeld--node-meta-string'."
         (insert "\n\n"))
 
       ;; Headers (with emeld-header property for interactive directory/revision switching)
-      (let ((header-start (point))
-            (left-label (if emeld--git-mode
-                            (emeld--git-rev-label emeld--git-left-rev)
-                          (abbreviate-file-name emeld--left-root)))
-            (right-label (if emeld--git-mode
-                             (emeld--git-rev-label emeld--git-right-rev)
-                           (abbreviate-file-name emeld--right-root))))
-        (insert (propertize (truncate-string-to-width left-label
-                                                      emeld--column-width nil ?\s)
-                            'face 'emeld-header-face))
-        (insert (propertize (truncate-string-to-width right-label
-                                                      emeld--column-width nil ?\s)
-                            'face 'emeld-header-face))
+      (let* ((header-start (point))
+             (left-label (if emeld--git-mode
+                             (emeld--git-rev-label emeld--git-left-rev)
+                           (abbreviate-file-name emeld--left-root)))
+             (right-label (if emeld--git-mode
+                              (emeld--git-rev-label emeld--git-right-rev)
+                            (abbreviate-file-name emeld--right-root)))
+             ;; The right header gets the whole right pane, not just the
+             ;; left column's width.  The two-space gutter matches the tree
+             ;; rows' right mark column + space.
+             (right-width (max 0 (- win-width emeld--column-width 2))))
+        (emeld--insert-header-cell left-label emeld--column-width)
+        (insert "  ")
+        (emeld--insert-header-cell right-label right-width)
         (add-text-properties header-start (point) '(emeld-header t mouse-face highlight)))
       (insert "\n")
       ;; Git mode: a foldable block of commit context below the revision
       ;; header.
-      (when emeld--git-mode (emeld--insert-git-commit-block))
+      (when emeld--git-mode (emeld--insert-git-commit-block win-width))
       ;; Root node (collapsible) — draws even with no children so the
       ;; directory structure stays visible for visual reference.  The seek
       ;; vars let the render itself note where the target node landed (O3).
@@ -5575,7 +6275,8 @@ See `emeld--node-meta-string'."
             (emeld--render-seek-is-dir target-is-dir)
             (emeld--render-seek-pos nil))
         (when emeld--root-node
-          (emeld--render-nodes (list emeld--root-node) "" emeld--column-width))
+          (emeld--render-nodes (list emeld--root-node) ""
+                               emeld--column-width nil win-width))
         ;; Restore point: jump to the node matched during render, else the
         ;; structural fallback line.
         (if (and target-path emeld--render-seek-pos)
@@ -5598,6 +6299,9 @@ See `emeld--node-meta-string'."
           (when (get-text-property (point) 'emeld-node)
             (emeld--move-to-node-name (>= current-col emeld--column-width)))))))
     
+    ;; Point restoration above must not disturb the markers; move them after
+    ;; the rendered rows exist again.
+    (emeld--reanchor-tab-bar-markers tab-bar-anchors)
     (set-buffer-modified-p nil)))
 
 (defun emeld--split-outdated-p (window)
@@ -5807,11 +6511,30 @@ Directories never get a marker, and statuses without an entry in
     (or (cdr (assq (emeld-node-diff-status node) emeld-status-markers))
         "")))
 
-(defun emeld--render-nodes (nodes indent-prefix column-width &optional rel-prefix)
+(defun emeld--node-help-echo (_window object pos)
+  "Return a `help-echo' string for the emeld node at POS in OBJECT.
+Shows both sides' full paths, so a row whose name was ellipsized at the
+pane split can still be read."
+  (let ((node (get-text-property pos 'emeld-node object)))
+    (when node
+      (let ((left (emeld-node-left-path node))
+            (right (emeld-node-right-path node)))
+        (cond ((and left right)
+               (format "Left:  %s\nRight: %s" left right))
+              (left (format "Left:  %s" left))
+              (right (format "Right: %s" right))
+              (t (emeld--node-relpath node)))))))
+
+(defun emeld--render-nodes (nodes indent-prefix column-width
+                                  &optional rel-prefix total-width)
   "Render a list of NODES with INDENT-PREFIX and COLUMN-WIDTH.
-REL-PATH is threaded down as REL-PREFIX (the parent's relative path) so each
-node's relpath is built incrementally rather than walked up to the root per
-node — see `emeld--node-relpath' for the equivalent slow form."
+REL-PREFIX is the parent's relative path, threaded down so each node's
+relpath is built incrementally rather than walked up to the root per node —
+see `emeld--node-relpath' for the equivalent slow form.  TOTAL-WIDTH,
+when non-nil, is the total display width of both panes; right-hand cells are
+trimmed at that column.  Left-hand cells are always kept within COLUMN-WIDTH
+and ellipsized when they overflow, so an overlong name cannot push the right
+pane."
   (let ((count (length nodes))
         (idx 0))
     (dolist (node nodes)
@@ -5870,46 +6593,63 @@ node — see `emeld--node-relpath' for the equivalent slow form."
               (setq emeld--render-seek-pos start))
             ;; Left mark column
             (insert left-mark " ")
-            ;; Left Side
+            ;; Left Side.  Keep the cell inside the left pane: an overlong
+            ;; name is ellipsized here instead of pushing the right pane.
             (insert (propertize full-prefix 'face 'shadow))
-            (if (emeld-node-left-path node)
-                (progn
+            (let ((left-start (point)))
+              (if (emeld-node-left-path node)
+                  (progn
+                    (insert (propertize status-marker 'face face))
+                    (insert dir-indicator)
+                    (insert (propertize (emeld-node-name node) 'face name-face))
+                    (insert (or (emeld--node-meta-string node 'left) ""))
+                    (insert scan-marker))
+                (when (and emeld-show-strikethrough (eq status 'right-only))
                   (insert (propertize status-marker 'face face))
                   (insert dir-indicator)
-                  (insert (propertize (emeld-node-name node) 'face name-face))
-                  (insert (or (emeld--node-meta-string node 'left) ""))
-                  (insert scan-marker))
-              (when (and emeld-show-strikethrough (eq status 'right-only))
-                (insert (propertize status-marker 'face face))
-                (insert dir-indicator)
-                (insert (propertize (emeld-node-name node)
-                                    'face 'emeld-right-only-strike-face))))
+                  (insert (propertize (emeld-node-name node)
+                                      'face 'emeld-right-only-strike-face))))
+              (emeld--fit-cell left-start column-width
+                               (if (emeld-node-left-path node)
+                                   name-face
+                                 'emeld-right-only-strike-face)))
 
-            ;; Padding to Right Side
+            ;; Padding to Right Side.  Fit exactly when the cell ends at the
+            ;; split, so every row starts the right pane at the same column.
             (let ((current-len (current-column)))
-              (if (< current-len column-width)
+              (if (<= current-len column-width)
                   (insert (make-string (- column-width current-len) ?\s))
                 (insert "  ")))
 
-            ;; Right mark column + Right Side
+            ;; Right mark column + Right Side.  With a known total width,
+            ;; trim the cell at the window edge so it ends with an ellipsis
+            ;; instead of being cut off by `truncate-lines'.
             (insert right-mark " ")
             (insert (propertize full-prefix 'face 'shadow))
-            (if (emeld-node-right-path node)
-                (progn
+            (let ((right-start (point)))
+              (if (emeld-node-right-path node)
+                  (progn
+                    (insert (propertize status-marker 'face face))
+                    (insert dir-indicator)
+                    (insert (propertize (or (emeld-node-name-right node)
+                                            (emeld-node-name node))
+                                        'face name-face))
+                    (insert (or (emeld--node-meta-string node 'right) ""))
+                    (insert scan-marker))
+                (when (and emeld-show-strikethrough (eq status 'left-only))
                   (insert (propertize status-marker 'face face))
                   (insert dir-indicator)
-                  (insert (propertize (or (emeld-node-name-right node)
-                                          (emeld-node-name node))
-                                      'face name-face))
-                  (insert (or (emeld--node-meta-string node 'right) ""))
-                  (insert scan-marker))
-              (when (and emeld-show-strikethrough (eq status 'left-only))
-                (insert (propertize status-marker 'face face))
-                (insert dir-indicator)
-                (insert (propertize (emeld-node-name node)
-                                    'face 'emeld-left-only-strike-face))))
+                  (insert (propertize (emeld-node-name node)
+                                      'face 'emeld-left-only-strike-face))))
+              (when total-width
+                (emeld--fit-cell right-start total-width
+                                 (if (emeld-node-right-path node)
+                                     name-face
+                                   'emeld-left-only-strike-face))))
             
-            (add-text-properties start (point) `(emeld-node ,node mouse-face highlight))
+            (add-text-properties start (point)
+                                 `(emeld-node ,node mouse-face highlight
+                                              help-echo emeld--node-help-echo))
             (insert "\n")
 
             ;; Inline diff preview (TAB on a file): a Magit-style quick peek
@@ -5954,7 +6694,7 @@ node — see `emeld--node-relpath' for the equivalent slow form."
               (emeld--render-nodes (emeld-node-children node)
                                    (concat indent-prefix
                                            (emeld--tree-continuation is-last))
-                                   column-width rel))))))))
+                                   column-width rel total-width))))))))
 
 (defclass emeld-dynamic-suffix (transient-suffix)
   ((dynamic-description :initarg :dynamic-description :initform nil))
@@ -6014,6 +6754,7 @@ node — see `emeld--node-relpath' for the equivalent slow form."
    ["Refresh"
     ("g" "rescan"                emeld-rescan)
     ("G" "rescan"                emeld-rescan)
+    ("s" "rescan subtree"        emeld-rescan-subtree)
     ("k" "stop scan"             emeld-stop-scan)]])
 
 (transient-define-prefix emeld-dispatch-git ()
@@ -6031,7 +6772,8 @@ node — see `emeld--node-relpath' for the equivalent slow form."
           (format "sync to other side (copy/delete via %s)"
                   (if (emeld--copy-use-rsync-p) "rsync" "built-in copy")))
     emeld-copy)
-   ("a" "apply change block at point (peek; C-u: reverse)" emeld-copy-hunk)
+   ("a" "copy file left→right (peek: hunk; C-u: reverse)" emeld-copy-left-to-right)
+   ("b" "copy file right→left (peek: hunk)" emeld-copy-right-to-left)
    ("R" (lambda () (if emeld-copy-mirror "[x] mirror copy (--delete)" "[ ] mirror copy (--delete)"))
     (lambda () (interactive) (emeld-toggle-mirror)) :transient t)
    ("x"   "delete marked/at point" emeld-delete)
@@ -6078,6 +6820,7 @@ node — see `emeld--node-relpath' for the equivalent slow form."
    ["Navigate / layout"
     ("N" "narrow to regexp (empty: widen)" emeld-narrow :transient t)
     ("C-k" "hide node (C-u: unhide all)" emeld-hide-at-point)
+    ("r" "reset tree view" emeld-reset-view)
     (">" "pane wider"   emeld-grow-column :transient t)
     ("<" "pane narrow"  emeld-shrink-column :transient t)
     ("}" "indent more"  emeld-increase-indent :transient t)
@@ -6097,7 +6840,8 @@ node — see `emeld--node-relpath' for the equivalent slow form."
   "Open, preview, or jump."
   [["Open"
     ("e"   "ediff"              emeld-ediff)
-    ("="   "diff / open / fold (SPC)" emeld-soft-diff)
+    ("="   "diff / open / fold" emeld-soft-diff)
+    ("SPC" "inline peek / fold" emeld-inline-expand :transient t)
     ("TAB" "peek inline diff (file)" emeld-toggle-inline-diff :transient t)
     ("o" "hop to other tree" emeld-jump-other-side :transient t)]
    ["Dired"
@@ -6125,9 +6869,9 @@ node — see `emeld--node-relpath' for the equivalent slow form."
     ("M" (lambda () (if emeld-show-different "[x] modified" "[ ] modified"))
      (lambda () (interactive) (emeld-toggle-show-different)) :transient t)]
    ["Navigate"
-    ("M-n" "next change"     emeld-next-change :transient t)
-    ("M-p" "previous change" emeld-previous-change :transient t)
-    ("j" "jump to file…"     emeld-jump-to-file)]]
+    ("n" "next change/hunk"     emeld-next-section :transient t)
+    ("p" "previous change/hunk" emeld-previous-section :transient t)
+    ("j" "jump to file…"        emeld-jump-to-file)]]
   ["Essential commands"
    ("C"   "sync to other side (copy/delete)" emeld-copy)
    ("m"   "mark"            emeld-mark)

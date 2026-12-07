@@ -28,29 +28,31 @@ Emacs theme (load-theme 'doom-lantern t)
 - ~N~ toggles new files.
 - ~M~ toggles modified files.
 
-* 3. Change navigation
+* 3. Change/hunk navigation
 
-- ~M-n~ jumps to the next changed file.
-- ~M-p~ jumps to the previous changed file.
+- ~n~ jumps to the next changed file; ~p~ to the previous one.
+- With a file's inline diff open, ~n~ / ~p~ step through its hunks; at the last hunk ~n~ continues to the next changed file, and at the first hunk ~p~ returns to the file row.
+- ~TAB~ or ~SPC~ opens or closes a peek; ~C-n~ / ~C-p~ move by ordinary lines.
 - ~o~ to hop trees
 
 * 4. Peek and word-level refinement
 
-- ~TAB~ on a modified file peeks an inline diff underneath the row.
-- ~TAB~ again collapses the peek.
+- ~TAB~ or ~SPC~ on a modified file peeks an inline diff underneath the row.
+- ~TAB~ or ~SPC~ again collapses the peek.
 - Watch: the changed words inside modified lines are highlighted.
 - Watch: the peek expands and collapses without leaving the tree.
 
 * 5. Change inspection through ediff/diff-mode
 
-- ~SPC~ view diff in separate buffer
+- ~=~ view diff in separate buffer
 - ~e~ view ediff and hunk copy where required
 
-* 6. Hunk copy and undo
+* 6. Hunk / file copy and undo
 
 - ~TAB~ opens the inline diff.
 - Point inside a hunk.
-- ~a~ applies that change block to the other file.
+- ~a~ applies that change block left→right; ~b~ right→left.
+- On a file row, ~a~/~b~ copy the whole file in that direction.
 - ~u~ undoes the last copy.
 
 * 7. Content filters

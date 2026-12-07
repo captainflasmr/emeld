@@ -11,29 +11,66 @@ Emeld is a simple, side-by-side directory comparison tool for Emacs. It is desig
 [[file:demos/20261022120734--screen-recording_001.gif]]
 
 * Features
-- Side-by-side view in a single buffer.
+- Side-by-side view in a single buffer.  Each pane keeps its own width: an overlong left name is ellipsized at the split instead of pushing the right pane rightwards, and either side's overlong name ends with an ellipsis rather than being cut off at the window edge.
 - Recursive glob-based filtering (like Meld) — excluded at the ~diff~ level.
 - ~.gitignore~ support, on by default — ignored files hidden on both sides, toggle with ~I~.  Turning it off shows a ~(!) gitignore off~ note in the header line, since including ignored files is the exception.
 - Instant toggles for Same, New, and Modified (~S~/~N~/~M~).
 - Each changed file carries a theme-independent status marker before its name — ~M~ modified, ~A~ left-only (new), ~D~ right-only (deleted) — shown on both sides of the row (including the struck-through name of a one-sided file); customize with ~emeld-status-markers~.
 - Orphan files shown with strikethrough on the missing side (Meld-style, always on).
-- Dired-style, per-side marking (~m~/~u~/~U~): the ~*~ sits in the column of the side you mark, and a node can be marked left, right, or both.  Copy/sync (~C~) makes the *other* side match the side you marked — a node marked on the side that has the file is copied across, while a node marked on its empty (struck-through) side is *deleted* from the other side, so you can resolve a one-sided file either way.  Bulk delete (~x~) deletes from every marked side; bulk-mark by status (~* m~ modified, ~* l~ left-only, ~* c~ the full left→right mirror set — modified + left-only + right-only).
+- Dired-style, per-side marking (~m~/~u~/~U~): the ~*~ sits in the column of the side you mark, and a node can be marked left, right, or both.  Copy/sync (~C~) makes the *other* side match the side you marked — a node marked on the side that has the file is copied across, while a node marked on its empty (struck-through) side is *deleted* from the other side, so you can resolve a one-sided file either way.  Bulk delete (~x~) deletes from every marked side; bulk-mark by status (~* m~ modified, ~* l~ left-only, ~* c~ the full left→right mirror set — modified + left-only + right-only).  For one-off syncs, ~a~ / ~b~ on a file row copy the whole file left→right / right→left, Ediff-style, without touching marks.
 - Filter groups toggleable from the transient menu.
 - Content filters applied consistently to the scan, identical-file merge, inline/quick diffs and patch export: ignore whitespace (~i~ cycles off → amount → all), line endings (~v L~, CRLF vs LF), blank lines (~v B~), case (~v C~, directory mode only) and a regexp of lines to ignore (~v R~; git mode uses the subset ~git diff~ supports).
-- Org-mode-style subtree cycling: ~TAB~ cycles the directory at point (FOLDED → DIRS → SUBTREE).  On a file, ~TAB~ instead peeks an inline diff underneath the row (Magit-style), expandable and collapsible without leaving the tree; the words that actually changed inside modified lines are highlighted like ~diff-refine-hunk~ (tune or disable with ~emeld-inline-diff-refine-max-spots~).  With the peek open, ~a~ applies the change block at point to the other file (~C-u a~ reverses the direction) — Meld-style block copying, undoable with ~u~.
+- Org-mode-style subtree cycling: ~TAB~ cycles the directory at point (FOLDED → DIRS → SUBTREE).  On a file, ~TAB~ or ~SPC~ instead peeks an inline diff underneath the row (Magit-style), expandable and collapsible without leaving the tree; collapsing from inside the peek returns point to the file's name.  The words that actually changed inside modified lines are highlighted like ~diff-refine-hunk~ (tune or disable with ~emeld-inline-diff-refine-max-spots~).  With a modified file's peek open, ~a~ / ~b~ apply the change block at point left→right / right→left (and on a file row, or a one-sided file's peek, they copy the whole file) — Meld-style block copying, undoable with ~u~.
 - File copying between directories (~C~), via rsync when available — asynchronous and delta-efficient, with an optional exact-mirror (~--delete~) mode toggled with ~R~.
-- Recursive ~diff~ buffers for the directory at point (~d~; at the top level this covers the whole root), and a non-intrusive preview (~=~/~SPC~) that diffs/opens the node at point while keeping point in the tree.
+- Recursive ~diff~ buffers for the directory at point (~d~; at the top level this covers the whole root), a non-intrusive preview (~=~) that diffs/opens the node at point in another window while keeping point in the tree, and inline expansion (~SPC~) that peeks a file's diff under its row.
 - Export changes as a unified-diff patch (~P~).
 - Recent comparisons: every comparison is remembered, and the list persists across sessions so it can be re-run from ~M-x emeld-recent~ (or ~r~ in the transient Compare menu).
 - Marked directories: flag a directory as comparison side A while browsing Dired (a plain command, no default key bindings), then compare it against the directory you are browsing.
-- Side-aware navigation (~n~/~p~) and side-jumping (~o~).
-- Change-oriented movement: ~M-n~/~M-p~ jump to the next/previous changed *file* (numeric prefix to repeat), skipping directory rows, identical files (when shown) and inline-diff preview lines; the header line shows how many changes are displayed.  ~j~ (~M-x emeld-jump-to-file~) jumps straight to a file by name — completion over every file the filters allow, status marker included — expanding folded folders on the way.
-- Tree narrowing: ~C-x n n~ (~emeld-narrow~) shows only the paths matching a regexp — or a shell-style glob with a prefix argument, following the filter-group rules — keeping every match, its ancestor directories and, for a matched directory, its whole subtree; the ancestors of every match are expanded so it is visible.  ~C-x n w~ (~emeld-widen~), or an empty pattern, restores the full tree.  Session-only (nothing is written to ~.dir-locals.el~), it composes with the status toggles, content filters and ~C-k~ hides, and scopes the header change count, ~M-n~/~M-p~ navigation and ~j~ jump-to-file candidates.
+- Side-aware section navigation (~n~/~p~) and side-jumping (~o~).
+- Change/hunk movement: ~n~/~p~ (~emeld-next-section~/~emeld-previous-section~) move to the next/previous changed *file* (numeric prefix to repeat), skipping directory rows, identical files (when shown) and inline-diff preview lines; the header line shows how many changes are displayed.  When a file's inline diff is open, its `@@` hunks are stops too — ~n~/~p~ step into and through the hunks, then on to the next changed file, and ~p~ from the first hunk returns to the file row.  Closed peeks are not opened; use ~TAB~/~SPC~ to peek.  Standard ~C-n~/~C-p~ remain for ordinary line movement.  ~j~ (~M-x emeld-jump-to-file~) jumps straight to a file by name — completion over every file the filters allow, status marker included — expanding folded folders on the way.
+- Reset view: ~C-c C-r~ (~emeld-reset-view~) restores the starting tree without rescanning — closing every inline-diff peek, clearing session hides and narrowing, re-expanding scanned directories (unscanned depth-limited ones stay folded), collapsing the git commit block, and resetting the layout metrics.  Marks, status toggles and content filters are left alone.
+- Tree narrowing: ~C-x n n~ (~emeld-narrow~) shows only the paths matching a regexp — or a shell-style glob with a prefix argument, following the filter-group rules — keeping every match, its ancestor directories and, for a matched directory, its whole subtree; the ancestors of every match are expanded so it is visible.  ~C-x n w~ (~emeld-widen~), or an empty pattern, restores the full tree.  Session-only (nothing is written to ~.dir-locals.el~), it composes with the status toggles, content filters and ~C-k~ hides, and scopes the header change count, ~n~/~p~ navigation and ~j~ jump-to-file candidates.
 - Depth-limited "shallow" scan for huge trees or slow mounts (SMB/NFS): prefix ~emeld-diff~ with a depth (~C-u 2 M-x emeld-diff~) to scan only the top levels and stop; deeper directories are marked with a dim ~…~ and enumerated on demand by expanding them (~TAB~).
+- Partial rescan: ~C-c C-g~ (~emeld-rescan-subtree~, also Compare → Refresh → ~s~) re-diffs just the file or directory at point.  A directory's subtree is rebuilt in place — preserving point and expansion, refreshing ancestor statuses, and re-listing one-sided directories from the side that exists; a file's content is re-checked, and a file gone from both sides is dropped.  A prefix argument, the root node, or git mode falls back to the full asynchronous ~G~ rescan.
 - Integration with ~ediff~.
 - A treemacs-style file-tree sidebar (~M-x emeld-sidebar~) that follows and highlights the active file — built on the same tree machinery (see below).
 - A tree-navigable, Dired-like file manager (~M-x emeld-dired~): mark, copy, rename, delete and create files in a single foldable tree instead of one flat listing (see below).
 - Fully themeable (uses standard Emacs faces).
+
+* Alternative Directory Comparison Matrix
+
+A feature comparison with [[https://codeberg.org/fourier/ztree][ztree]], the other long-standing directory-tree diff for Emacs.  The ztree column describes its ~ztree-diff~ component unless a row names ~ztree-dir~.
+
+| Feature                                 | Emeld                             | ztree                      |
+|-----------------------------------------+-----------------------------------+----------------------------|
+| Recursive directory diff                | Yes                               | Yes                        |
+| Side-by-side trees in one buffer        | Yes                               | Yes                        |
+| Asynchronous scan                       | Yes                               | No (synchronous)           |
+| Inline file diff peek                   | Yes                               | No (separate diff buffer)  |
+| Ediff integration                       | Yes                               | Yes                        |
+| Word-level inline refinement            | Yes                               | No                         |
+| Copy files/directories                  | Yes (async; rsync when available) | Yes (synchronous)          |
+| Delete files/directories                | Yes                               | Yes                        |
+| Mark multiple files / bulk sync         | Yes                               | No                         |
+| Undo copy/delete                        | Yes                               | No                         |
+| Show/hide identical & filtered files    | Yes                               | Yes                        |
+| ~.gitignore~ support                    | Yes                               | No                         |
+| Filter style                            | Glob groups; persists per project | Regexp list; buffer-local  |
+| Content filters                         | Built-in toggles                  | Partial (~diff~ options)   |
+| Compare file permissions                | No                                | Optional                   |
+| Per-file status markers                 | Yes (M/A/D + strikethrough)       | Faces only                 |
+| Rescan current subtree                  | Yes                               | Yes                        |
+| Git revisions, history & commit context | Yes                               | No                         |
+| Export unified patch                    | Yes                               | No                         |
+| Recent comparisons                      | Yes                               | No                         |
+| Tree narrowing                          | Yes                               | No                         |
+| Depth-limited lazy scan                 | Yes                               | No                         |
+| Change/hunk navigation & jump-to-file   | Yes                               | No                         |
+| Single-tree explorer                    | Yes (~emeld-sidebar~)             | Yes (~ztree-dir~)          |
+| Dired-like file manager                 | Yes (~emeld-dired~)               | No (ztree-dir opens Dired) |
+| Transient menu                          | Yes                               | No                         |
+| Themeable faces                         | Yes                               | Yes                        |
+| Emacs requirement                       | 27+                               | 24.x                       |
 
 * Installation
 
@@ -84,7 +121,7 @@ From inside a git work tree, run ~M-x emeld-git-diff~ (or ~G~ in the transient m
 
 The result is the same side-by-side tree, showing the hierarchy of added, deleted and modified files between the two revisions (renames appear as a deleted old path plus an added new path).  Because the content lives in git history rather than on disk:
 
-- ~RET~ / ~f~ opens a file at its revision (via ~git show~; the working-tree side opens the real file), ~e~ Ediffs the two revisions, ~=~ / ~SPC~ / ~d~ show a ~git diff~, and ~TAB~ peeks an inline diff of a file underneath its row.
+- ~RET~ / ~f~ opens a file at its revision (via ~git show~; the working-tree side opens the real file), ~e~ Ediffs the two revisions, ~=~ / ~d~ show a ~git diff~ in another window, and ~TAB~ / ~SPC~ peek an inline diff of a file underneath its row.
 - ~S~ (show Same) lists the left revision and merges in every unchanged file.
 - A foldable commit-context block sits between the revision header and the tree, in two columns aligned to the panes (left/old commit under the left header, right/new under the right): each shows its short SHA and subject, and ~c~ (or ~RET~ on the block) unfolds the author, date+time and full message.
 - Header ~RET~ re-selects a revision for that side; ~W~ swaps the two revisions; ~G~ re-scans.
@@ -167,18 +204,18 @@ Deletions move the files to trash rather than erasing them outright.  When sever
 
 Magit-style: the top level has three rows — a ~Transient commands~ group with the eight sub-menu entry points, a ~Show~ | ~Navigate~ row pairing the file-kind toggles with change-oriented movement, and an ~Essential commands~ group for the most-used direct actions.  The group keys (~d~ ~T~ ~h~ ~s~ ~F~ ~v~ ~r~ ~O~) also work directly from the tree — pressing one opens its sub-menu without going through ~?~ first.  Pressing ~q~ (or ~C-g~) inside a sub-menu returns to the top level.
 
-Top-level row 2 is ~Show~ | ~Navigate~ :: toggle file kinds — same (~S~), new (~N~), modified (~M~) — beside change movement — next change (~M-n~), previous change (~M-p~), jump to file (~j~).
+Top-level row 2 is ~Show~ | ~Navigate~ :: toggle file kinds — same (~S~), new (~N~), modified (~M~) — beside change and hunk movement — next/previous change or hunk (~n~/~p~), jump to file (~j~).
 
 Top-level row 3 is ~Essential commands~ :: copy (~C~), mark (~m~), hop tree (~o~), ediff (~e~), rescan (~G~), undo (~u~).
 
-- ~Compare~ (~d~) :: Start or re-scan.  ~d~ compare two directories, ~r~ reopen a recent comparison, ~g~/~G~ rescan, ~k~ stop scan.
+- ~Compare~ (~d~) :: Start or re-scan.  ~d~ compare two directories, ~r~ reopen a recent comparison, ~g~/~G~ rescan, ~s~ rescan the file/directory at point, ~k~ stop scan.
 - ~Git~ (~T~) :: ~G~ git revisions, ~H~ step git history (`,` older / `.` newer).
-- ~Act — Sync~ (~s~) :: ~C~ copy/sync marked/at point (its label names the copy method in effect — ~rsync~ or ~built-in copy~), ~a~ apply the change block at point to the other file (~C-u a~ reverses; needs an open peek), ~R~ toggle mirror copy, ~x~ delete marked/at point, ~D~ delete at point (this pane), ~u~ undo last delete/copy/change block, ~l~ list undoable operations.
+- ~Act — Sync~ (~s~) :: ~C~ copy/sync marked/at point (its label names the copy method in effect — ~rsync~ or ~built-in copy~), ~a~/~b~ copy the file at point left→right / right→left (inside a peek: just the change block; ~C-u~ reverses), ~R~ toggle mirror copy, ~x~ delete marked/at point, ~D~ delete at point (this pane), ~u~ undo last delete/copy/change block, ~l~ list undoable operations.
 - ~Act — Diff~ (~h~) :: ~d~ diff directory at point (whole root at the top level), ~P~ format patch.
 - ~Act — Filter~ (~F~) :: Toggle filter groups on/off (~ca~, ~cb~, ... ~[x]~/~[ ]~ checkmarks), edit ~.dir-locals.el~ (~E~), or add the node at point as a filter (~&~).
-- ~Inspect — View~ (~v~) :: Toggle what is displayed — tree-lines (~t~), tree density (~z~ cycles compact → extreme → wide), ~.gitignore~ respect (~I~), content filters — whitespace (~i~ cycles off → amount → all), line endings (~L~, CRLF vs LF), blank lines (~B~), case (~C~, directory mode only; ~git diff~ has no equivalent) and a regexp of ignorable lines (~R~ prompts, empty input clears) — narrowing (~N~, regexp; empty widens) — commit message (~c~, git mode only), file size/mtime tags (~f~), session hide (~C-k~ hide node at point, ~C-u C-k~ unhides all); pane resize (~<~/~>~) and indent (~{~/~}~).
+- ~Inspect — View~ (~v~) :: Toggle what is displayed — tree-lines (~t~), tree density (~z~ cycles compact → extreme → wide), ~.gitignore~ respect (~I~), content filters — whitespace (~i~ cycles off → amount → all), line endings (~L~, CRLF vs LF), blank lines (~B~), case (~C~, directory mode only; ~git diff~ has no equivalent) and a regexp of ignorable lines (~R~ prompts, empty input clears) — narrowing (~N~, regexp; empty widens) — commit message (~c~, git mode only), file size/mtime tags (~f~), session hide (~C-k~ hide node at point, ~C-u C-k~ unhides all), reset tree view (~r~) — pane resize (~<~/~>~) and indent (~{~/~}~).
 - ~Inspect — Mark~ (~r~) :: Mark/unmark the file on the current side (~m~/~u~); bulk-mark by status — modified (~* m~), left-only (~* l~), the full left→right mirror set (~* c~ — modified + left-only + right-only); ~U~ unmark all.
-- ~Inspect — Open~ (~O~) :: ~e~ ediff, ~=~/~SPC~ preview without leaving the tree (soft diff a modified file, show a new/one-sided one, fold a directory), ~TAB~ peek inline diff, ~o~ hop to other tree; ~A~/~B~ jump to dired on the left/right side, ~w~ copy path.
+- ~Inspect — Open~ (~O~) :: ~e~ ediff, ~=~ preview without leaving the tree (soft diff a modified file, show a new/one-sided one, fold a directory), ~SPC~/~TAB~ inline peek a file (and ~SPC~ fold a directory), ~o~ hop to other tree; ~A~/~B~ jump to dired on the left/right side, ~w~ copy path.
 
 Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-menu keys (~d~ ~T~ ~h~ ~s~ ~F~ ~v~ ~r~ ~O~) open their menu from the tree, and everything inside stays one more keystroke away (e.g. ~h d~ to diff a directory) — so the hierarchy stays discoverable without losing keyboard access.
 
@@ -198,13 +235,14 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | d         | Compare sub-menu (dirs, recent, rescan; diff-dir now under Diff) |
 | h         | Diff sub-menu (diff dir at point, format patch) |
 | C         | Sync marked nodes to the other side (mark file side → copy, empty/struck side → delete) or node at point |
-| a         | Apply the inline-diff change block at point to the other file (C-u a reverses) |
+| a         | File row: copy left→right; peek line: apply hunk left→right (C-u reverses) |
+| b         | File row: copy right→left; peek line: apply hunk right→left (C-u reverses) |
 | s         | Sync sub-menu (copy, delete, diff-dir)              |
 | x         | Delete marked nodes (each from its marked side) or node at point |
 | D         | Delete node at point on current side (ignores marks) |
 | P         | Format as patch (unified diff)                    |
 | w         | Copy filename (C-u w for full path)               |
-| SPC       | Preview (point stays in tree): fold (Dir), soft diff (modified), show file (new) |
+| SPC       | Inline expand (point stays in tree): peek diff (File), expand/collapse (Dir) |
 | o         | Jump to the other side                            |
 | O         | Open sub-menu (ediff, preview, dired)             |
 | T         | Git sub-menu (revisions, history)               |
@@ -228,11 +266,12 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | C-x n w   | Widen the tree (clear the narrow)                 |
 | W         | Swap left/right panes                              |
 | G         | Rescan whole comparison |
+| C-c C-g   | Rescan file/directory at point (prefix: full rescan) |
 | k         | Stop/abort an in-progress scan (keeps the partial tree) |
 | R         | Toggle mirror copy (rsync ~--delete~; shows ~[Mirror]~ in header) |
 | g         | Reset layout (indent + pane split + density) to defaults and redraw |
-| n/p       | Navigation (Side-aware)                           |
-| M-n / M-p | Next / previous changed file (skips dirs, same files, previews) |
+| C-c C-r   | Reset tree view (close peeks, unhide, unfold, widen, layout) |
+| n / p     | Next / previous changed file, or hunk of an open inline diff |
 | j         | Jump to a file by name (completion; reveals folded folders) |
 | < / >     | Shrink/grow left pane width                       |
 | { / }     | Decrease/increase tree indent                     |
@@ -359,7 +398,7 @@ Toggle named groups on/off from the transient menu (~?~ then ~F~) or with ~M-x e
 
 You do not have to write ~.dir-locals.el~ by hand.  With point on a file or directory in the tree, ~&~ (~emeld-add-filter-at-point~, also under ~&~ in the transient Filter sub-menu) adds it as a filter and saves it: it prompts for the glob (defaulting to the basename — edit it to e.g. ~*.log~ or a ~sub/dir~ relative path) and the group to add it to (completing over existing names; a new name creates a new, active group), writes the updated ~emeld-filter-groups~ to ~.dir-locals.el~ at the left root, activates the group and rescans so the matching files drop out at once.  Repeat it to progressively tidy up a fresh comparison; the exclusions persist for next time.
 
-For a *temporary* tidy-up that you do not want recorded, ~C-k~ (~emeld-hide-at-point~) hides just the node at point — and, for a directory, its subtree — for this session only.  Nothing is written to ~.dir-locals.el~, and the hide survives a rescan within the session; the header line shows a ~(!) N hidden~ note while anything is tucked away.  Restore everything with ~C-u C-k~ (~emeld-unhide-all~).  Use this when you want to declutter the view but stay interested in the item later; use ~&~ when the exclusion should be permanent.
+For a *temporary* tidy-up that you do not want recorded, ~C-k~ (~emeld-hide-at-point~) hides just the node at point — and, for a directory, its subtree — for this session only.  Nothing is written to ~.dir-locals.el~, and the hide survives a rescan within the session; the header line shows a ~(!) N hidden~ note while anything is tucked away.  Restore everything with ~C-u C-k~ (~emeld-unhide-all~), or reset the whole view — hides, peeks, folds and narrowing — with ~C-c C-r~ (~emeld-reset-view~).  Use this when you want to declutter the view but stay interested in the item later; use ~&~ when the exclusion should be permanent.
 
 * License
 

@@ -651,15 +651,17 @@ width.  Text properties on STR are preserved."
         (push (concat (and lines pad) (substring str seg-start n)) lines))
       (nreverse lines))))
 
-(defun emeld--insert-git-commit-block ()
+(defun emeld--insert-git-commit-block (&optional total-width)
   "Insert the foldable git commit block at point, in two columns (git mode).
 The left commit sits under the left (old) header and the right commit under
 the right (new) header, matching the pane split.  Folded shows just each
 commit's SHA and subject; `emeld--git-commit-expanded' adds the author, date
 and full body.  The block carries the `emeld-git-commit' text property so RET
-\(or `c') toggles the fold."
+\(or `c') toggles the fold.  TOTAL-WIDTH, when non-nil, is the total display
+width of both panes; the right commit wraps to the whole remaining width."
   (when (or emeld--git-left-commit emeld--git-right-commit)
     (let* ((cw emeld--column-width)
+           (rw-width (max 1 (- (or total-width (* 2 cw)) cw)))
            (left (emeld--git-commit-cell-lines emeld--git-left-commit
                                                emeld--git-commit-expanded))
            (right (emeld--git-commit-cell-lines emeld--git-right-commit
@@ -673,10 +675,13 @@ and full body.  The block carries the `emeld-git-commit' text property so RET
         ;; counterpart; the left cell is padded to the column width so the
         ;; right cell always starts at the pane boundary.
         (let* ((lw (emeld--git-wrap-line (or (nth i left) "") cw 2))
-               (rw (emeld--git-wrap-line (or (nth i right) "") cw 2))
+               (rw (emeld--git-wrap-line (or (nth i right) "") rw-width 2))
                (sub (max (length lw) (length rw))))
           (dotimes (j sub)
-            (insert (truncate-string-to-width (or (nth j lw) "") cw nil ?\s))
+            (insert (or (nth j lw) ""))
+            (let ((col (current-column)))
+              (when (< col cw)
+                (insert (make-string (- cw col) ?\s))))
             (insert (or (nth j rw) ""))
             (insert "\n"))))
       (add-text-properties start (point)
@@ -728,7 +733,7 @@ added/deleted/identical file is shown at the appropriate revision."
        (t (message "No file on this side")))))))
 
 (defun emeld--git-soft-diff (node)
-  "Preview NODE in git mode for `emeld-soft-diff' (SPC) without selecting.
+  "Preview NODE in git mode for `emeld-soft-diff' (`=') without selecting.
 A modified file shows a `git diff'; an added/deleted/identical file is
 displayed at its revision in another window."
   (let ((rel (emeld--node-relpath node))

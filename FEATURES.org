@@ -1,7 +1,7 @@
 #+TITLE: emeld Feature Roadmap
 #+OPTIONS: toc:2
 
-Gaps between emeld and Meld, ordered by usefulness for an Emacs variant, followed by larger standalone feature proposals.
+Gaps between emeld and its closest alternatives (Meld and ztree), ordered by usefulness for an Emacs variant, followed by larger standalone feature proposals.
 
 * TODO Text / Content Filters
 
@@ -13,6 +13,27 @@ Gaps between emeld and Meld, ordered by usefulness for an Emacs variant, followe
 
   Script comment stripping, whitespace normalization, etc.
   
+* TODO Gaps from ztree
+
+  Items from the ztree comparison in the README.  Both reuse the existing
+  scan, tree and render machinery and are smaller than the proposals below.
+
+** DONE Rescan the directory at point
+
+  Implemented as =emeld-rescan-subtree= (=C-c C-g=; also Compare → Refresh → =s=).  On a directory it re-diffs only that subtree with =emeld--diff-subdir-entries=, rebuilds its children, preserves expansion and point, and refreshes ancestor statuses; one-sided directories are re-listed from the side that exists.  On a file it re-checks content and status and drops the row when it disappeared from both sides.  A prefix argument, the root node, or git mode falls back to the full asynchronous =G= rescan; a running scan or copy is refused so the tree is not mutated underneath it.
+
+** TODO Optional file-permission comparison
+
+  Effort: medium — value: low-medium (deployment trees, executable bits).
+
+  The =ztree-diff-consider-file-permissions= option in =ztree-diff= optionally marks a file as different when its mode string changes.  Emeld classifies with =diff -rq=, which compares content only, so a =chmod= is invisible — and a same-content file whose mode changed can disappear into the identical-files merge.
+
+  - Add =emeld-compare-permissions= (nil by default, buffer-local) and a View/Compare toggle with a header flag such as =[perms]=.  Toggling must re-run the comparison, like the content filters.
+  - Directory mode first: after the content scan and same-file merge, compare =file-modes= (or the mode string from =file-attributes=) for each file pair.  Mark a pair =different= when the modes differ.  Permission-only differences are not reported by =diff -rq=, so run the same-file enumeration even when identical files are hidden; insert only the mode-mismatched pairs as =different=.
+  - Leave directories and symlinks out initially (ztree-diff only compares file modes).  Git mode is out of scope for the first cut; modes live in the tree objects and need a separate =git ls-tree= pass.
+  - Optionally show the differing modes in the row's meta tag or help-echo.
+  - Tests: same-content files with 0644 vs 0755 are =same= with the option off and =different= with it on; toggling rescans; identical modes stay same; git mode ignores the option.
+
 * Deprioritized — Already Covered by Emacs Built-Ins
 
 ** File Content Diff View
