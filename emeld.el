@@ -6,7 +6,7 @@
 ;; Maintainer: James Dyer <captainflasmr@gmail.com>
 ;; Assisted-by: OpenCode:DeepSeek V4.1 Flash
 ;; Keywords: files, tools
-;; Version: 0.48.2
+;; Version: 0.49.0
 ;; Package-Requires: ((emacs "27.1") (transient "0.3.0"))
 ;; URL: https://github.com/captainflasmr/emeld
 
