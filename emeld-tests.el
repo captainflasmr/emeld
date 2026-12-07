@@ -1528,7 +1528,7 @@ The caller must have set the comparison roots and display toggles."
 
 (ert-deftest emeld-rescan-subtree-directory ()
   "Rescanning a directory updates that subtree and preserves expansion."
-  (should (eq (lookup-key emeld-mode-map (kbd "C-c C-g"))
+  (should (eq (lookup-key emeld-mode-map (kbd "C-c C-s"))
               #'emeld-rescan-subtree))
   (let ((left (make-temp-file "emeld-rescan-l" t))
         (right (make-temp-file "emeld-rescan-r" t)))

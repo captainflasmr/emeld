@@ -2812,7 +2812,7 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "B")   #'emeld-dired-right)
     (define-key map (kbd "g")   #'emeld-redraw)
     (define-key map (kbd "G")   #'emeld-rescan)
-    (define-key map (kbd "C-c C-g") #'emeld-rescan-subtree)
+    (define-key map (kbd "C-c C-s") #'emeld-rescan-subtree)
     (define-key map (kbd "C-c C-r") #'emeld-reset-view)
     (define-key map (kbd "k")   #'emeld-stop-scan)
     (define-key map (kbd "R")   #'emeld-toggle-mirror)
@@ -4583,7 +4583,7 @@ files (e.g. binaries)."
       (emeld--hunk-goto (car target) (cdr target)))))
 
 (defun emeld--hunk-move-many (dir count)
-  "Move DIR-wise through COUNT hunks, reporting when the end is reached."
+  "Move through COUNT hunks in direction DIR, reporting when the end is reached."
   (let ((n (max 1 (or count 1)))
         (moved 0))
     (dotimes (_ n)
@@ -4623,8 +4623,8 @@ peeks are skipped."
           found)
       (while (and (not found)
                   (if (> dir 0)
-                      (< (point) (point-max))
-                    (> (point) (point-min))))
+                      (not (eobp))
+                    (not (bobp))))
         (forward-line dir)
         (let* ((bol (line-beginning-position))
                (node (get-text-property bol 'emeld-node))
@@ -4668,7 +4668,7 @@ Return non-nil when point moved."
       t)))
 
 (defun emeld--section-move (dir count)
-  "Move DIR-wise through COUNT changed-file/hunk sections."
+  "Move through COUNT changed-file/hunk sections in direction DIR."
   (let ((n (max 1 (or count 1)))
         (moved 0))
     (dotimes (_ n)
@@ -6123,9 +6123,10 @@ that has been closed, fall back to the saved line."
 
 (defun emeld--tab-bar-point-markers ()
   "Return `tab-bar' point markers that point into the current buffer.
-`tab-bar-history-back'/`-forward', tab switching and the in-flight history
-entry restore point through such markers; collecting them lets a render
-re-anchor them instead of leaving them clamped at the buffer start."
+The commands `tab-bar-history-back'/`-forward', tab switching and the
+in-flight history entry restore point through such markers; collecting
+them lets a render re-anchor them instead of leaving them clamped at the
+buffer start."
   (let (markers)
     (when (boundp 'tab-bar-history-old)
       (push (alist-get 'wc-point tab-bar-history-old) markers))
@@ -6202,9 +6203,9 @@ from point, not from the beginning of the line."
 
 (defun emeld--render ()
   "Render the current visible tree into the comparison buffer, preserving point.
-External markers — notably the point markers `tab-bar-history-back'/`-forward'
-save for window configurations — are re-anchored to their node rows after
-the erase, so they survive the render."
+External markers — notably the point markers saved by the commands
+`tab-bar-history-back'/`-forward' for window configurations — are
+re-anchored to their node rows after the erase, so they survive the render."
   (let* ((inhibit-read-only t)
          (inhibit-modification-hooks t)
          (current-node (emeld--current-node))
