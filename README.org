@@ -72,6 +72,23 @@ A feature comparison with [[https://codeberg.org/fourier/ztree][ztree]], the oth
 | Themeable faces                         | Yes                               | Yes                        |
 | Emacs requirement                       | 27+                               | 24.x                       |
 
+* What Emeld Does Not Do
+
+Emeld is deliberately a two-way, content-based comparison of local directory trees.  Classification shells out to GNU ~diff~ (~diff -rq~); there is no alternative comparison backend, so the gaps below are design choices, not hidden settings.
+
+- *No checksum or hash comparison.*  Files are classified by content, not by MD5/SHA digests, and no hashes are computed or cached.  Hashing would not be a speed shortcut either: for identical files both approaches must read the content in full, and computing a digest adds work on top, while ~diff~ can stop once a difference is established.  For digest-based verification, use ~rsync -c~ or ~sha256sum~ separately.
+- *No stat-only comparison.*  Unlike Meld's *Preferences → Folder Comparison → Compare files based only on size and timestamp*, there is no mode that trusts size and mtime and skips reading content.  ~emeld-show-file-meta~ displays those tags, but they never affect a file's status.  The depth-limited scan, filter groups, ~.gitignore~ support and subtree rescans (~C-c C-s~) are the ways to cut the work instead.
+- *No per-file comparison cache.*  A full rescan (~G~) re-runs ~diff~ over the whole tree; unlike Meld, emeld does not remember a file's verdict until its stat signature changes.  Rescan only the subtree at point when checking a few files.
+- *No file-permission comparison.*  A ~chmod~ is invisible because classification compares contents only; a same-content file whose mode changed can disappear into the identical-files merge.
+- *No rename or move detection.*  A moved file appears as a deletion plus an addition.
+- *No three-way comparison or merge tool.*  Emeld compares two sides only.  There is no merge-conflict workflow, no take-ours/theirs, and no merge editor; file diffing and merging are handed to Ediff/smerge.
+- *Git mode is read-only.*  Revisions, the index and the working tree can be compared, but emeld cannot stage, commit or restore files from history, and copy/delete/hunk-apply are unavailable.  Revision scans also do not list untracked files, because ~git diff~ ignores them.
+- *No live refresh.*  A comparison is a snapshot; files edited on disk are picked up by a rescan, not automatically via file notifications.
+- *No interactive sync review.*  Copy and delete act on the node at point or the whole marked set; there is no change-by-change accept/skip walkthrough.
+- *No built-in editable file view.*  The inline peek and quick diff are read-only; ~RET~ opens the file pair in Ediff.  Editing, three-way merge and version-control operations are deliberately left to Ediff, VC and Magit.
+
+Some of these are tracked as future work in [[file:FEATURES.org][FEATURES.org]].
+
 * Installation
 
 ** MELPA
