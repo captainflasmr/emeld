@@ -2,6 +2,9 @@
 
 * [Unreleased]
 
+** Added
+- Session-hidden node visibility toggle: ~H~ (~emeld-toggle-show-hidden~, also View → Show hidden) shows nodes hidden this session by ~C-k~ (~emeld-hide-at-point~) again, each marked with a warning-faced ~H~ marker (~emeld-hidden-marker~) on both sides, including hidden directories.  ~C-k~ on a shown hidden node now unhides it individually, so a mistaken hide can be recovered without clearing the rest; press ~H~ again to hide the remaining hidden nodes.  The header shows ~[show-hidden: N]~ while the toggle is on (otherwise the warning ~(!) N hidden~ note), and ~C-c C-r~ (~emeld-reset-view~) resets the toggle along with the hidden list.
+
 * [0.49.0] - 2026-12-07
 
 ** Added

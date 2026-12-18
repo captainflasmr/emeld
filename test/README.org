@@ -69,7 +69,7 @@
   | 12 | Mirror sync (rsync) | ~R= (mirror), then ~C= on a directory | =left-only-dir/=, =copy-tree/= |
   | 13 | Chunked built-in copy | Set ~emeld-copy-method= to =builtin= (or run with rsync absent), ~C= on =copy-tree/= | =copy-tree/= |
   | 14 | Undo log | ~u= for the last operation; ~l= lists operations, ~u= on a row | after #11 |
-  | 15 | Session hide | ~C-k= hides the node at point, ~C-u C-k= restores everything, ~C-c C-r= resets the whole view | =many/=, =docs/= |
+  | 15 | Session hide | ~C-k= hides/unhides the node at point, ~H= shows hidden nodes marked ~H= (~C-k= on a marked row unhides it), ~C-u C-k= restores everything, ~C-c C-r= resets the whole view | =many/=, =docs/= |
   | 16 | Patch export | ~P= writes a unified patch of the changes | after #5 |
   | 17 | Dired integration | ~A= / ~B= open the left/right side in dired | any file or directory |
   | 18 | Recent comparisons | ~M-x emeld-recent= (or ~d= → ~r=) | — |

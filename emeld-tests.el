@@ -939,6 +939,122 @@ rows' padding, so the callback must re-render and refresh
       (emeld--render)
       (should (= 2 emeld--change-count)))))
 
+(ert-deftest emeld-show-hidden-toggle-reveals-marked-nodes ()
+  "H toggles hidden-node visibility and marks shown hidden nodes with H."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths '("m.txt" "sub")
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld--column-width 60
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld-show-hidden nil
+                emeld-show-strikethrough t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (mod (emeld-node-create :name "m.txt" :parent root
+                                   :left-path "/x/m.txt" :right-path "/x/m.txt"
+                                   :diff-status 'different))
+           (dir (emeld-node-create :name "sub" :is-dir t :parent root :expanded t
+                                   :left-path "/x/sub" :right-path "/x/sub"
+                                   :diff-status 'different))
+           (inner (emeld-node-create :name "inner.txt" :parent dir
+                                     :left-path "/x/sub/inner.txt"
+                                     :right-path "/x/sub/inner.txt"
+                                     :diff-status 'different))
+           (keep (emeld-node-create :name "keep.txt" :parent root
+                                    :left-path "/x/keep.txt"
+                                    :right-path "/x/keep.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children dir) (list inner)
+            (emeld-node-children root) (list mod dir keep)
+            emeld--root-node root)
+      (emeld--render)
+      (let ((rows (emeld-test--rendered-relpaths)))
+        (should (member "keep.txt" rows))
+        (should-not (member "m.txt" rows))
+        (should-not (member "sub" rows))
+        (should-not (member "sub/inner.txt" rows)))
+      (should (= 1 emeld--change-count))
+      (let ((header (emeld--display-state-string)))
+        (should (string-match-p "(!) 2 hidden" header))
+        (should-not (string-match-p "show-hidden" header)))
+      ;; Enabling the view option reveals hidden nodes with H marks on both
+      ;; sides, and admits them to the change count.
+      (emeld-toggle-show-hidden)
+      (should emeld-show-hidden)
+      (should (= 3 emeld--change-count))
+      (let ((rows (emeld-test--rendered-relpaths)))
+        (should (member "m.txt" rows))
+        (should (member "sub" rows))
+        (should (member "sub/inner.txt" rows)))
+      (let ((text (buffer-string)))
+        (should (= 2 (how-many "H M m\\.txt" (point-min) (point-max))))
+        (should (= 2 (how-many "H \\[-\\] sub" (point-min) (point-max)))))
+      (let ((header (emeld--display-state-string)))
+        (should (string-match-p "\\[show-hidden: 2\\]" header))
+        (should-not (string-match-p "(!) .* hidden" header)))
+      ;; Alignment steps over the H marker and lands on the file name.
+      (goto-char (emeld--jump-row mod))
+      (emeld--move-to-node-name nil)
+      (should (looking-at-p "m\\.txt"))
+      ;; Toggling off hides them again.
+      (emeld-toggle-show-hidden)
+      (should-not emeld-show-hidden)
+      (should (= 1 emeld--change-count))
+      (should-not (member "m.txt" (emeld-test--rendered-relpaths))))))
+
+(ert-deftest emeld-hide-at-point-toggles-shown-node ()
+  "C-k on a shown hidden node removes its H mark, and hides it again."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths '("m.txt")
+                emeld--left-root "/tmp/x/"
+                emeld--right-root "/tmp/y/"
+                emeld--column-width 60
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld-show-hidden t
+                emeld-show-strikethrough t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (mod (emeld-node-create :name "m.txt" :parent root
+                                   :left-path "/x/m.txt" :right-path "/x/m.txt"
+                                   :diff-status 'different))
+           (keep (emeld-node-create :name "keep.txt" :parent root
+                                    :left-path "/x/keep.txt"
+                                    :right-path "/x/keep.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children root) (list mod keep)
+            emeld--root-node root)
+      (emeld--render)
+      (should (string-match-p "H M m\\.txt" (buffer-string)))
+      (goto-char (emeld--jump-row mod))
+      (emeld--move-to-node-name nil)
+      ;; C-k unhides the shown node individually.
+      (emeld-hide-at-point)
+      (should-not emeld--hidden-paths)
+      (should-not (string-match-p "H M m\\.txt" (buffer-string)))
+      (should (= 2 emeld--change-count))
+      ;; C-k again hides it; it stays shown while show-hidden is on.
+      (goto-char (emeld--jump-row mod))
+      (emeld--move-to-node-name nil)
+      (emeld-hide-at-point)
+      (should (equal '("m.txt") emeld--hidden-paths))
+      (should (string-match-p "H M m\\.txt" (buffer-string)))
+      ;; Turning show-hidden off drops it again.
+      (emeld-toggle-show-hidden)
+      (should-not (member "m.txt" (emeld-test--rendered-relpaths))))))
+
 (ert-deftest emeld-change-count-string ()
   "The header count is bold, pluralized and suppressed during scans."
   (with-temp-buffer
@@ -1218,6 +1334,7 @@ rows' padding, so the callback must re-render and refresh
                 emeld-show-files t
                 emeld-show-added t
                 emeld-show-different t
+                emeld-show-hidden t
                 emeld--git-mode nil
                 emeld--narrow-pattern "mod"
                 emeld--narrow-glob-p nil
@@ -1249,6 +1366,7 @@ rows' padding, so the callback must re-render and refresh
       (emeld-reset-view)
       (should-not (emeld-node-inline-diff mod))
       (should-not emeld--hidden-paths)
+      (should-not emeld-show-hidden)
       (should-not emeld--narrow-pattern)
       (should-not emeld--narrow-kept)
       (should-not emeld--git-commit-expanded)
@@ -1455,9 +1573,12 @@ rows' padding, so the callback must re-render and refresh
         (should-not (member "same.txt" (names)))
         (setq emeld-show-same t)
         (should (member "same.txt" (names)))
-        ;; …and a session-hidden directory prunes its subtree.
+        ;; …and a session-hidden directory prunes its subtree unless shown.
         (setq emeld--hidden-paths (list "sub"))
-        (should-not (member "sub/deep.txt" (names)))))))
+        (should-not (member "sub/deep.txt" (names)))
+        (setq-local emeld-show-hidden t)
+        (should (member "sub/deep.txt" (names)))
+        (setq-local emeld-show-hidden nil)))))
 
 (ert-deftest emeld-jump-to-file-reveals-and-moves ()
   "Jumping to a file expands folded ancestors and lands on its name."
@@ -3443,6 +3564,7 @@ show up with the right statuses."
 
 (provide 'emeld-tests)
 
-(message "Running tests...")
-(ert-run-tests-batch-and-exit)
+(when noninteractive
+  (message "Running tests...")
+  (ert-run-tests-batch-and-exit))
 ;;; emeld-tests.el ends here

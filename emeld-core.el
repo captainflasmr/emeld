@@ -110,6 +110,23 @@ defaults to inactive.  Toggle groups on/off with `emeld-toggle-filter-group'."
   :type 'boolean
   :group 'emeld)
 
+(defcustom emeld-show-hidden nil
+  "Whether to show nodes hidden this session by `emeld-hide-at-point'.
+When non-nil, session-hidden nodes stay in the tree and carry
+`emeld-hidden-marker' (an `H' by default) on both sides, so each can be
+unhidden individually with `emeld-hide-at-point'.  When nil they are
+skipped by the renderer.  Toggle with `emeld-toggle-show-hidden'
+\(\\[emeld-toggle-show-hidden])."
+  :type 'boolean
+  :group 'emeld)
+
+(defcustom emeld-hidden-marker "H "
+  "Marker shown before a session-hidden node while `emeld-show-hidden' is on.
+Defaults to \"H \"; include a trailing space for readability, or set it
+to \"\" to disable the marker."
+  :type 'string
+  :group 'emeld)
+
 (defcustom emeld-dir-prefix ""
   "Prefix string shown before directory names to distinguish from files.
 Defaults to no prefix for maximum compatibility (terminals and Windows
@@ -532,8 +549,9 @@ With `emeld--scan-processed' this drives the header-line progress bar.")
   "Number of changed files currently shown in the comparison.
 Counts rendered non-directory nodes whose status is `different',
 `left-only' or `right-only'; identical files (shown when
-`emeld-show-same' is on) and session-hidden nodes are excluded.  Reset
-and recounted by `emeld--render', surfaced in the header line by
+`emeld-show-same' is on) and session-hidden nodes (unless shown by
+`emeld-show-hidden') are excluded.  Reset and recounted by
+`emeld--render', surfaced in the header line by
 `emeld--change-count-string'.")
 
 (defvar-local emeld--saved-point-path nil
@@ -546,10 +564,12 @@ Keys are relative paths; each value is a list of marked sides — a subset
 of (left right).  A node can be marked on either side independently.")
 (defvar-local emeld--hidden-paths nil
   "Relative paths temporarily hidden this session by `emeld-hide-at-point'.
-The renderer skips these nodes (and their subtrees).  Buffer-local and
-deliberately *not* reset on rescan, so a hide survives `emeld-refresh'
-within the session; it is never persisted to `.dir-locals.el' (use
-`emeld-add-filter-at-point' for that).  Cleared by `emeld-unhide-all'.")
+The renderer skips these nodes (and their subtrees) unless
+`emeld-show-hidden' is on, which draws them with `emeld-hidden-marker'.
+Buffer-local and deliberately *not* reset on rescan, so a hide survives
+`emeld-refresh' within the session; it is never persisted to
+`.dir-locals.el' (use `emeld-add-filter-at-point' for that).  Cleared by
+`emeld-unhide-all'.")
 (defvar-local emeld--narrow-pattern nil
   "Active tree narrow pattern, or nil when the whole tree is shown.
 Set by `emeld-narrow'; session-only and buffer-local like
@@ -2294,6 +2314,14 @@ without hand-editing `.dir-locals.el'."
                            (expand-file-name dir-locals-file emeld--left-root)))
       (emeld-refresh))))
 
+(defun emeld--node-hidden-p (node &optional relpath)
+  "Non-nil when NODE is hidden this session by `emeld-hide-at-point'.
+RELPATH, when non-nil, is NODE's precomputed relative path."
+  (and emeld--hidden-paths
+       (not (eq node emeld--root-node))
+       (member (or relpath (emeld--node-relpath node))
+               emeld--hidden-paths)))
+
 (defun emeld-unhide-all ()
   "Restore every node hidden this session by `emeld-hide-at-point'."
   (interactive)
@@ -2305,13 +2333,17 @@ without hand-editing `.dir-locals.el'."
       (message "Restored %d hidden item%s" n (if (= n 1) "" "s")))))
 
 (defun emeld-hide-at-point (&optional arg)
-  "Temporarily hide the node at point for this session (not persisted).
-The node's relative path is remembered buffer-locally and skipped by the
-renderer, so it — and, for a directory, its whole subtree — drops out of
-the view.  Handy for decluttering a scan you still want intact: hides
+  "Temporarily hide or unhide the node at point for this session.
+Hiding remembers the node's relative path buffer-locally and skips it in
+the renderer, so it — and, for a directory, its whole subtree — drops out
+of the view.  Handy for decluttering a scan you still want intact: hides
 survive a rescan within the session but are never written to
 `.dir-locals.el'.  For a permanent filter use `emeld-add-filter-at-point'
 \(\\[emeld-add-filter-at-point]) instead.
+
+On a node already hidden this session, remove its hide instead — handy
+when `emeld-show-hidden' shows it with an `H' marker (toggle all hidden
+nodes with `emeld-toggle-show-hidden', \\[emeld-toggle-show-hidden]).
 
 With a prefix ARG (\\[universal-argument] \\[emeld-hide-at-point]),
 unhide everything hidden this session (`emeld-unhide-all')."
@@ -2322,14 +2354,28 @@ unhide everything hidden this session (`emeld-unhide-all')."
       (unless node (user-error "No node at point"))
       (when (eq node emeld--root-node) (user-error "Cannot hide the root node"))
       (let ((rel (emeld--node-relpath node)))
-        (cl-pushnew rel emeld--hidden-paths :test #'equal)
-        ;; `emeld--render' falls back to the same line number when point's
-        ;; node is gone, so point lands on whatever moves up into its place.
-        (emeld--render)
-        (message "Hid \"%s\" (%d hidden this session; %s restores all)"
-                 rel (length emeld--hidden-paths)
-                 (substitute-command-keys
-                  "\\[universal-argument] \\[emeld-hide-at-point]"))))))
+        (if (member rel emeld--hidden-paths)
+            (progn
+              (setq emeld--hidden-paths
+                    (cl-delete rel emeld--hidden-paths :test #'equal))
+              (emeld--render)
+              (if emeld--hidden-paths
+                  (message "Unhid \"%s\" (%d hidden this session)"
+                           rel (length emeld--hidden-paths))
+                (message "Unhid \"%s\" (nothing hidden this session)" rel)))
+          (cl-pushnew rel emeld--hidden-paths :test #'equal)
+          ;; `emeld--render' falls back to the same line number when point's
+          ;; node is gone, so point lands on whatever moves up into its place.
+          (emeld--render)
+          (if emeld-show-hidden
+              (message "Hid \"%s\" (%d hidden this session, still shown; %s unhides)"
+                       rel (length emeld--hidden-paths)
+                       (substitute-command-keys "\\[emeld-hide-at-point]"))
+            (message "Hid \"%s\" (%d hidden this session; %s shows all, %s restores)"
+                     rel (length emeld--hidden-paths)
+                     (substitute-command-keys "\\[emeld-toggle-show-hidden]")
+                     (substitute-command-keys
+                      "\\[universal-argument] \\[emeld-hide-at-point]"))))))))
 
 (defun emeld--narrow-match-p (relpath)
   "Non-nil when RELPATH matches the active narrow pattern.
@@ -2800,6 +2846,11 @@ Mimics Meld's display of missing files."
   "Face for the file size/mtime annotations (`emeld-show-file-meta')."
   :group 'emeld)
 
+(defface emeld-hidden-face
+  '((t :inherit warning :weight bold))
+  "Face for the marker on session-hidden nodes shown by `emeld-show-hidden'."
+  :group 'emeld)
+
 (defvar emeld-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "TAB") #'emeld-cycle-subtree)
@@ -2842,6 +2893,7 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "S")   #'emeld-toggle-show-same)
     (define-key map (kbd "M")   #'emeld-toggle-show-different)
     (define-key map (kbd "N")   #'emeld-toggle-show-added)
+    (define-key map (kbd "H")   #'emeld-toggle-show-hidden)
     (define-key map (kbd "t")   #'emeld-toggle-tree-lines)
     (define-key map (kbd "z")   #'emeld-cycle-tree-density)
     (define-key map (kbd "I")   #'emeld-toggle-gitignore)
@@ -2873,6 +2925,7 @@ Mimics Meld's display of missing files."
   (make-local-variable 'emeld-show-same)
   (make-local-variable 'emeld-show-different)
   (make-local-variable 'emeld-show-added)
+  (make-local-variable 'emeld-show-hidden)
   (make-local-variable 'emeld-show-strikethrough)
   (make-local-variable 'emeld-show-files)
   (make-local-variable 'emeld-respect-gitignore)
@@ -2905,14 +2958,20 @@ yet been set (e.g. before the first render)."
       (/ (* (window-width) emeld-column-ratio) 100)))
 
 (defun emeld--at-status-marker-p ()
-  "Non-nil when point is at the status marker of the node at point.
-Lets the alignment helpers step over the marker (`M ', `A ', ...) the
+  "Non-nil when point is at the status or hidden marker of the node at point.
+Lets the alignment helpers step over markers (`H ', `M ', `A ', ...) the
 way they step over the fold indicator, landing on the name itself."
   (let* ((node (get-text-property (point) 'emeld-node))
+         (hidden (and node emeld-show-hidden
+                      (emeld--node-hidden-p node)
+                      emeld-hidden-marker))
          (marker (and node (emeld--status-marker node))))
-    (and marker
-         (not (string-empty-p marker))
-         (looking-at-p (regexp-quote marker)))))
+    (or (and hidden
+             (not (string-empty-p hidden))
+             (looking-at-p (regexp-quote hidden)))
+        (and marker
+             (not (string-empty-p marker))
+             (looking-at-p (regexp-quote marker))))))
 
 (defun emeld--move-to-node-name (on-right)
   "Move point to the node name on the current side (ON-RIGHT if non-nil).
@@ -2982,7 +3041,8 @@ If the current side is empty but the other has a file, snap to it."
   "Return the file nodes under NODE that the display filters allow.
 Folded directories are descended into — a jump reveals them — but a
 subtree pruned by `emeld--node-visible-p' (status toggles, filter
-groups, session hides) contributes nothing."
+groups, session hides unless `emeld-show-hidden' is on) contributes
+nothing."
   (when (emeld--node-visible-p node)
     (if (emeld-node-is-dir node)
         (cl-mapcan #'emeld--collect-jump-files (emeld-node-children node))
@@ -3008,9 +3068,10 @@ paths, changed ones suffixed with their status marker (`M', `A', `D')
 — and moves point to the chosen row, expanding folded ancestor
 directories on the way and recentering when the buffer is displayed.
 Files hidden by the status toggles, filter groups or session hides are
-not offered; directories a depth-limited scan left unscanned
-contribute nothing until they are expanded, since their contents are
-not yet known."
+not offered unless `emeld-show-hidden' is on (shown hidden files get an
+`H' in their candidate suffix); directories a depth-limited scan left
+unscanned contribute nothing until they are expanded, since their
+contents are not yet known."
   (interactive)
   (unless emeld--root-node
     (user-error "No comparison loaded"))
@@ -3019,7 +3080,11 @@ not yet known."
       (user-error "No files to jump to"))
     (let* ((entries (mapcar (lambda (node)
                               (let* ((rel (emeld--node-relpath node))
-                                     (marker (string-trim (emeld--status-marker node))))
+                                     (hidden (and emeld-show-hidden
+                                                  (emeld--node-hidden-p node rel)))
+                                     (marker (string-trim
+                                              (concat (if hidden emeld-hidden-marker "")
+                                                      (emeld--status-marker node)))))
                                 (cons (if (string-empty-p marker)
                                           rel
                                         (format "%s (%s)" rel marker))
@@ -3201,6 +3266,16 @@ use rsync (see `emeld-copy-method')."
   (interactive)
   (setq emeld-show-added (not emeld-show-added))
   (message "Show new: %s" (if emeld-show-added "on" "off"))
+  (emeld--render))
+
+(defun emeld-toggle-show-hidden ()
+  "Toggle showing nodes hidden this session by `emeld-hide-at-point'.
+When on, hidden nodes stay in the tree and carry `emeld-hidden-marker'
+\(an `H' by default) so each can be unhidden with `emeld-hide-at-point';
+when off they are skipped again."
+  (interactive)
+  (setq emeld-show-hidden (not emeld-show-hidden))
+  (message "Show hidden: %s" (if emeld-show-hidden "on" "off"))
   (emeld--render))
 
 (defun emeld-toggle-show-file-meta ()
@@ -3475,11 +3550,11 @@ or after resizing the window or frame.  For a fresh comparison use
   "Restore the tree to its starting view.
 Closes every inline-diff peek opened by \\[emeld-toggle-inline-diff] or
 hunk navigation, clears this session's hidden nodes
-\\(`emeld-hide-at-point'), removes any narrowing (`emeld-narrow'),
-restores the scan's default directory expansion — unscanned directories
-from a depth-limited scan stay folded — collapses the git commit-message
-block, and resets the layout metrics like `emeld-redraw'.  Point is
-preserved when its node is still visible.
+\\(`emeld-hide-at-point') and resets `emeld-show-hidden', removes any
+narrowing (`emeld-narrow'), restores the scan's default directory
+expansion — unscanned directories from a depth-limited scan stay folded
+— collapses the git commit-message block, and resets the layout metrics
+like `emeld-redraw'.  Point is preserved when its node is still visible.
 
 Marks, status toggles, content filters and the comparison itself are left
 alone.  Use \\[emeld-unmark-all] to clear marks, \\[emeld-widen] to only
@@ -3497,6 +3572,7 @@ remove narrowing, or \\[emeld-rescan] for a fresh scan."
           emeld--narrow-kept nil
           emeld--git-commit-expanded nil)
     (emeld--reset-expansion)
+    (emeld--reset-display-var 'emeld-show-hidden)
     (emeld--reset-display-var 'emeld-indent-offset)
     (emeld--reset-display-var 'emeld-column-ratio)
     (emeld--reset-display-var 'emeld-tree-density)
@@ -5915,10 +5991,12 @@ is off (git-ignored files are then included in the scan — the exception
 to the default of dropping them, which needs no flag), and a
 `warning'-faced \"(!) files hidden\" note when `emeld-show-files' is nil,
 since a files-less tree can look empty and be mistaken for
-\"no differences\".  The secondary display
-toggles (Tree-lines/Gitignore) are intentionally
-omitted here to keep the header line uncluttered; they remain reachable
-from the transient (\\[emeld-dispatch])."
+\"no differences\", plus a `[show-hidden: N]' flag while
+`emeld-show-hidden' exposes session-hidden nodes (otherwise a
+`warning'-faced \"(!) N hidden\" note).  The secondary display toggles
+(Tree-lines/Gitignore) are intentionally omitted here to keep the header
+line uncluttered; they remain reachable from the transient
+\\(\\[emeld-dispatch])."
   (concat
    (emeld--toggle-indicator "Same" emeld-show-same)
    " "
@@ -5940,12 +6018,18 @@ from the transient (\\[emeld-dispatch])."
      (propertize " (!) gitignore off" 'face 'warning))
    (unless emeld-show-files
      (propertize " (!) files hidden" 'face 'warning))
-   ;; Session-only temporary hides (`emeld-hide-at-point'); flag the count so
-   ;; the user knows items are tucked away and how to bring them back.
-   (when emeld--hidden-paths
-     (propertize (format " (!) %d hidden (C-u C-k restores)"
-                         (length emeld--hidden-paths))
-                 'face 'warning))))
+   ;; Session-only temporary hides (`emeld-hide-at-point'): flag the count
+   ;; while they are tucked away, or that the show-hidden view exposes them.
+   (if emeld-show-hidden
+       (propertize (format " [show-hidden%s]"
+                           (if emeld--hidden-paths
+                               (format ": %d" (length emeld--hidden-paths))
+                             ""))
+                   'face 'warning)
+     (when emeld--hidden-paths
+       (propertize (format " (!) %d hidden (H shows; C-u C-k restores)"
+                           (length emeld--hidden-paths))
+                   'face 'warning)))))
 
 (defun emeld--progress-bar (fraction &optional width)
   "Return a WIDTH-character text bar visualizing FRACTION (0.0-1.0).
@@ -6355,13 +6439,15 @@ hidden, an all-identical (`same') directory is hidden too, so toggling Same
 off returns to a pure diff view.  Directories containing changes are always
 shown so collapsed folder rows remain navigable.  Nodes temporarily
 hidden this session (`emeld--hidden-paths', via `emeld-hide-at-point') are
-never visible regardless of the other rules, and an active narrow
+skipped unless `emeld-show-hidden' is on (the renderer then marks them
+with `H'), and an active narrow
 \(`emeld-narrow') keeps only matching paths and their ancestors."
   (and
-   ;; Session-only temporary hide; the relpath walk is skipped entirely
-   ;; unless something is actually hidden.
-   (not (and emeld--hidden-paths
-             (member (emeld--node-relpath node) emeld--hidden-paths)))
+   ;; Session-only temporary hide; skipped when `emeld-show-hidden' exposes
+   ;; hidden nodes, and the relpath walk is skipped entirely unless something
+   ;; is actually hidden.
+   (or emeld-show-hidden
+       (not (emeld--node-hidden-p node)))
    ;; Session-only narrowing (`emeld-narrow'); skipped entirely unless
    ;; a pattern is set.
    (emeld--narrow-keeps-p node)
@@ -6553,7 +6639,27 @@ pane."
                            ((eq status 'left-only) 'emeld-left-only-face)
                            ((eq status 'right-only) 'emeld-right-only-face)))
                (name-face (if (emeld-node-is-dir node) 'emeld-dir-face face))
+               ;; Build relpath from the parent's (O2) instead of walking to
+               ;; the root for every node on every render.
+               (rel (if (emeld-node-parent node)
+                        (if (string-empty-p (or rel-prefix ""))
+                            (emeld-node-name node)
+                          (concat rel-prefix "/" (emeld-node-name node)))
+                      ""))
+               (hidden-marker (if (and emeld-show-hidden
+                                       (emeld--node-hidden-p node rel))
+                                  emeld-hidden-marker
+                                ""))
                (status-marker (emeld--status-marker node))
+               (prefix-marker (concat
+                               (if (string-empty-p hidden-marker)
+                                   ""
+                                 (propertize hidden-marker
+                                             'face 'emeld-hidden-face))
+                               (if (string-empty-p status-marker)
+                                   ""
+                                 (propertize status-marker 'face face))))
+               (marker-width (string-width (concat hidden-marker status-marker)))
                (dir-indicator (if (emeld-node-is-dir node)
                                   (concat (if (emeld-node-expanded node)
                                               emeld-fold-expanded-indicator
@@ -6566,13 +6672,6 @@ pane."
                                 (propertize " …" 'face 'shadow)
                               "")))
           (let* ((start (point))
-                 ;; Build relpath from the parent's (O2) instead of walking to
-                 ;; the root for every node on every render.
-                 (rel (if (emeld-node-parent node)
-                          (if (string-empty-p (or rel-prefix ""))
-                              (emeld-node-name node)
-                            (concat rel-prefix "/" (emeld-node-name node)))
-                        ""))
                  (lmarked (emeld--marked-side-p rel 'left))
                  (rmarked (emeld--marked-side-p rel 'right))
                  ;; Tag each mark cell with `emeld-mark-cell' so a single
@@ -6600,13 +6699,13 @@ pane."
             (let ((left-start (point)))
               (if (emeld-node-left-path node)
                   (progn
-                    (insert (propertize status-marker 'face face))
+                    (insert prefix-marker)
                     (insert dir-indicator)
                     (insert (propertize (emeld-node-name node) 'face name-face))
                     (insert (or (emeld--node-meta-string node 'left) ""))
                     (insert scan-marker))
                 (when (and emeld-show-strikethrough (eq status 'right-only))
-                  (insert (propertize status-marker 'face face))
+                  (insert prefix-marker)
                   (insert dir-indicator)
                   (insert (propertize (emeld-node-name node)
                                       'face 'emeld-right-only-strike-face))))
@@ -6630,7 +6729,7 @@ pane."
             (let ((right-start (point)))
               (if (emeld-node-right-path node)
                   (progn
-                    (insert (propertize status-marker 'face face))
+                    (insert prefix-marker)
                     (insert dir-indicator)
                     (insert (propertize (or (emeld-node-name-right node)
                                             (emeld-node-name node))
@@ -6638,7 +6737,7 @@ pane."
                     (insert (or (emeld--node-meta-string node 'right) ""))
                     (insert scan-marker))
                 (when (and emeld-show-strikethrough (eq status 'left-only))
-                  (insert (propertize status-marker 'face face))
+                  (insert prefix-marker)
                   (insert dir-indicator)
                   (insert (propertize (emeld-node-name node)
                                       'face 'emeld-left-only-strike-face))))
@@ -6663,7 +6762,7 @@ pane."
               ;; column repeats the node's own trunk glyph (`│' unless it is
               ;; the last sibling), so the tree lines run through the preview
               ;; exactly as they would through a directory's children; the
-              ;; remaining spaces — including the status marker's width —
+              ;; remaining spaces — including the marker's width —
               ;; indent the diff text under the name.  The guide span takes the
               ;; rows' `shadow' face, so the preview cannot stand out by colour.
               (let* ((branch-width (emeld--tree-branch-width))
@@ -6674,7 +6773,7 @@ pane."
                      (diff-prefix (concat "  "
                                           (propertize (concat indent-prefix guide)
                                                       'face 'shadow)
-                                          (make-string (string-width status-marker) ?\s))))
+                                          (make-string marker-width ?\s))))
                 (let ((index 0))
                   (dolist (dl (emeld-node-inline-diff node))
                     (let ((dstart (point)))
@@ -6800,6 +6899,8 @@ pane."
      (lambda () (interactive) (emeld-toggle-gitignore)))
     ("f" (lambda () (if emeld-show-file-meta "[x] file meta" "[ ] file meta"))
      (lambda () (interactive) (emeld-toggle-show-file-meta)) :transient t)
+    ("H" (lambda () (if emeld-show-hidden "[x] show hidden" "[ ] show hidden"))
+     (lambda () (interactive) (emeld-toggle-show-hidden)) :transient t)
     ("c" (lambda () (if emeld--git-commit-expanded "[x] commit msg" "[ ] commit msg"))
      (lambda () (interactive) (emeld-git-toggle-commit-message)) :transient t
      :if (lambda () emeld--git-mode))]
@@ -6820,7 +6921,7 @@ pane."
      (lambda () (interactive) (emeld-set-ignore-matching-lines)) :transient t)]
    ["Navigate / layout"
     ("N" "narrow to regexp (empty: widen)" emeld-narrow :transient t)
-    ("C-k" "hide node (C-u: unhide all)" emeld-hide-at-point)
+    ("C-k" "hide/unhide node (C-u: unhide all)" emeld-hide-at-point)
     ("r" "reset tree view" emeld-reset-view)
     (">" "pane wider"   emeld-grow-column :transient t)
     ("<" "pane narrow"  emeld-shrink-column :transient t)

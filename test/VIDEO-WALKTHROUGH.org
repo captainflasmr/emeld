@@ -102,6 +102,7 @@ Emacs theme (load-theme 'doom-lantern t)
 * 14. Session hide
 
 - ~C-k~ hides the node at point for the current session.
+- ~H~ shows hidden nodes again, marked ~H~; ~C-k~ on one unhides it.
 - ~C-u C-k~ restores everything.
 
 * 15. Patch export

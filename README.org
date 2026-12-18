@@ -28,7 +28,8 @@ Emeld is a simple, side-by-side directory comparison tool for Emacs. It is desig
 - Marked directories: flag a directory as comparison side A while browsing Dired (a plain command, no default key bindings), then compare it against the directory you are browsing.
 - Side-aware section navigation (~n~/~p~) and side-jumping (~o~).
 - Change/hunk movement: ~n~/~p~ (~emeld-next-section~/~emeld-previous-section~) move to the next/previous changed *file* (numeric prefix to repeat), skipping directory rows, identical files (when shown) and inline-diff preview lines; the header line shows how many changes are displayed.  When a file's inline diff is open, its `@@` hunks are stops too — ~n~/~p~ step into and through the hunks, then on to the next changed file, and ~p~ from the first hunk returns to the file row.  Closed peeks are not opened; use ~TAB~/~SPC~ to peek.  Standard ~C-n~/~C-p~ remain for ordinary line movement.  ~j~ (~M-x emeld-jump-to-file~) jumps straight to a file by name — completion over every file the filters allow, status marker included — expanding folded folders on the way.
-- Reset view: ~C-c C-r~ (~emeld-reset-view~) restores the starting tree without rescanning — closing every inline-diff peek, clearing session hides and narrowing, re-expanding scanned directories (unscanned depth-limited ones stay folded), collapsing the git commit block, and resetting the layout metrics.  Marks, status toggles and content filters are left alone.
+- Reset view: ~C-c C-r~ (~emeld-reset-view~) restores the starting tree without rescanning — closing every inline-diff peek, clearing session hides and the show-hidden toggle plus narrowing, re-expanding scanned directories (unscanned depth-limited ones stay folded), collapsing the git commit block, and resetting the layout metrics.  Marks, status toggles and content filters are left alone.
+- Session hide: ~C-k~ (~emeld-hide-at-point~) temporarily hides the node at point — and, for a directory, its whole subtree — for this session only.  ~H~ (~emeld-toggle-show-hidden~, also View → Show hidden) reveals hidden nodes again with an ~H~ marker on both sides; ~C-k~ on a marked row removes that one hide, and ~C-u C-k~ (~emeld-unhide-all~) restores every hidden node.
 - Tree narrowing: ~C-x n n~ (~emeld-narrow~) shows only the paths matching a regexp — or a shell-style glob with a prefix argument, following the filter-group rules — keeping every match, its ancestor directories and, for a matched directory, its whole subtree; the ancestors of every match are expanded so it is visible.  ~C-x n w~ (~emeld-widen~), or an empty pattern, restores the full tree.  Session-only (nothing is written to ~.dir-locals.el~), it composes with the status toggles, content filters and ~C-k~ hides, and scopes the header change count, ~n~/~p~ navigation and ~j~ jump-to-file candidates.
 - Depth-limited "shallow" scan for huge trees or slow mounts (SMB/NFS): prefix ~emeld-diff~ with a depth (~C-u 2 M-x emeld-diff~) to scan only the top levels and stop; deeper directories are marked with a dim ~…~ and enumerated on demand by expanding them (~TAB~).
 - Partial rescan: ~C-c C-s~ (~emeld-rescan-subtree~, also Compare → Refresh → ~s~) re-diffs just the file or directory at point.  A directory's subtree is rebuilt in place — preserving point and expansion, refreshing ancestor statuses, and re-listing one-sided directories from the side that exists; a file's content is re-checked, and a file gone from both sides is dropped.  A prefix argument, the root node, or git mode falls back to the full asynchronous ~G~ rescan.
@@ -230,7 +231,7 @@ Top-level row 3 is ~Essential commands~ :: copy (~C~), mark (~m~), hop tree (~o~
 - ~Act — Sync~ (~s~) :: ~C~ copy/sync marked/at point (its label names the copy method in effect — ~rsync~ or ~built-in copy~), ~a~/~b~ copy the file at point left→right / right→left (inside a peek: just the change block; ~C-u~ reverses), ~R~ toggle mirror copy, ~x~ delete marked/at point, ~D~ delete at point (this pane), ~u~ undo last delete/copy/change block, ~l~ list undoable operations.
 - ~Act — Diff~ (~h~) :: ~d~ diff directory at point (whole root at the top level), ~P~ format patch.
 - ~Act — Filter~ (~F~) :: Toggle filter groups on/off (~ca~, ~cb~, ... ~[x]~/~[ ]~ checkmarks), edit ~.dir-locals.el~ (~E~), or add the node at point as a filter (~&~).
-- ~Inspect — View~ (~v~) :: Toggle what is displayed — tree-lines (~t~), tree density (~z~ cycles compact → extreme → wide), ~.gitignore~ respect (~I~), content filters — whitespace (~i~ cycles off → amount → all), line endings (~L~, CRLF vs LF), blank lines (~B~), case (~C~, directory mode only; ~git diff~ has no equivalent) and a regexp of ignorable lines (~R~ prompts, empty input clears) — narrowing (~N~, regexp; empty widens) — commit message (~c~, git mode only), file size/mtime tags (~f~), session hide (~C-k~ hide node at point, ~C-u C-k~ unhides all), reset tree view (~r~) — pane resize (~<~/~>~) and indent (~{~/~}~).
+- ~Inspect — View~ (~v~) :: Toggle what is displayed — tree-lines (~t~), tree density (~z~ cycles compact → extreme → wide), ~.gitignore~ respect (~I~), content filters — whitespace (~i~ cycles off → amount → all), line endings (~L~, CRLF vs LF), blank lines (~B~), case (~C~, directory mode only; ~git diff~ has no equivalent) and a regexp of ignorable lines (~R~ prompts, empty input clears) — narrowing (~N~, regexp; empty widens) — commit message (~c~, git mode only), file size/mtime tags (~f~), show hidden nodes (~H~, reveals session hides marked ~H~), session hide (~C-k~ hide/unhide node at point, ~C-u C-k~ unhides all), reset tree view (~r~) — pane resize (~<~/~>~) and indent (~{~/~}~).
 - ~Inspect — Mark~ (~r~) :: Mark/unmark the file on the current side (~m~/~u~); bulk-mark by status — modified (~* m~), left-only (~* l~), the full left→right mirror set (~* c~ — modified + left-only + right-only); ~U~ unmark all.
 - ~Inspect — Open~ (~O~) :: ~e~ ediff, ~=~ preview without leaving the tree (soft diff a modified file, show a new/one-sided one, fold a directory), ~SPC~/~TAB~ inline peek a file (and ~SPC~ fold a directory), ~o~ hop to other tree; ~A~/~B~ jump to dired on the left/right side, ~w~ copy path.
 
@@ -266,6 +267,7 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | S         | Toggle same (identical) files                     |
 | M         | Toggle modified files                             |
 | N         | Toggle added (new) files                          |
+| H         | Toggle showing session-hidden nodes (H-marked)    |
 | F         | Open the Filter sub-menu (toggle groups)      |
 | m         | Mark file on current side                         |
 | r         | Mark sub-menu (bulk mark/unmark)                  |
@@ -278,7 +280,7 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | z         | Cycle tree density: compact → extreme → wide      |
 | I         | Toggle ~.gitignore~ respect (rescans)             |
 | &         | Filter node at point → save to ~.dir-locals.el~ and rescan |
-| C-k       | Temporarily hide node at point (session only; ~C-u C-k~ unhides all) |
+| C-k       | Temporarily hide/unhide node at point (session only; ~C-u C-k~ unhides all) |
 | C-x n n   | Narrow the tree to a regexp (C-u: glob; empty: widen) |
 | C-x n w   | Widen the tree (clear the narrow)                 |
 | W         | Swap left/right panes                              |
@@ -287,7 +289,7 @@ Most commands keep a direct key binding in ~emeld-mode~ (see below); the sub-men
 | k         | Stop/abort an in-progress scan (keeps the partial tree) |
 | R         | Toggle mirror copy (rsync ~--delete~; shows ~[Mirror]~ in header) |
 | g         | Reset layout (indent + pane split + density) to defaults and redraw |
-| C-c C-r   | Reset tree view (close peeks, unhide, unfold, widen, layout) |
+| C-c C-r   | Reset tree view (close peeks, unhide, show-hidden off, unfold, widen, layout) |
 | n / p     | Next / previous changed file, or hunk of an open inline diff |
 | j         | Jump to a file by name (completion; reveals folded folders) |
 | < / >     | Shrink/grow left pane width                       |
@@ -314,6 +316,8 @@ Filter-group toggling (~emeld-toggle-filter-group~) is not bound to a key by def
 
 - ~emeld-show-same~: Whether to show identical files (default nil).  When enabled, identical files appear in the tree.
 - ~emeld-show-files~: Whether to show regular files (default t).  When disabled, only directories are displayed.
+- ~emeld-show-hidden~: Whether to show nodes hidden this session by ~C-k~ (default nil).  When enabled, hidden nodes stay in the tree with an ~H~ marker on both sides; toggle with ~H~ or View → Show hidden, and press ~C-k~ on a marked row to remove that one hide.
+- ~emeld-hidden-marker~: Marker string shown before a session-hidden node while ~emeld-show-hidden~ is on (default ~"H "~).  Include a trailing space for readability, or set it to ~""~ to disable the marker.
 - ~emeld-same-files-method~: How toggling ~S~ finds identical files — ~list~ (default, fast: enumerate the left tree and subtract the files the initial scan already classified, avoiding a second content comparison) or ~diff~ (exact: re-run ~diff -rqs~).
 - ~emeld-list-command~: Program + args used by the ~list~ method to enumerate files (default ~("find" "." "-type" "f")~; set to e.g. ~("fd" "--type" "f" "--hidden" "--no-ignore")~ to use fd).
 - ~emeld-show-strikethrough~: Show strikethrough for orphan files on the missing side (default ~t~).  When nil, the missing side shows nothing.  The struck-through cell is also the marking target for deletion: with strikethrough on, marking it (~m~) marks the empty side, so ~C~ (sync) deletes the file from the side that has it.  With strikethrough off, marking a one-sided file snaps to the file side instead (so ~C~ copies it across).
@@ -415,7 +419,7 @@ Toggle named groups on/off from the transient menu (~?~ then ~F~) or with ~M-x e
 
 You do not have to write ~.dir-locals.el~ by hand.  With point on a file or directory in the tree, ~&~ (~emeld-add-filter-at-point~, also under ~&~ in the transient Filter sub-menu) adds it as a filter and saves it: it prompts for the glob (defaulting to the basename — edit it to e.g. ~*.log~ or a ~sub/dir~ relative path) and the group to add it to (completing over existing names; a new name creates a new, active group), writes the updated ~emeld-filter-groups~ to ~.dir-locals.el~ at the left root, activates the group and rescans so the matching files drop out at once.  Repeat it to progressively tidy up a fresh comparison; the exclusions persist for next time.
 
-For a *temporary* tidy-up that you do not want recorded, ~C-k~ (~emeld-hide-at-point~) hides just the node at point — and, for a directory, its subtree — for this session only.  Nothing is written to ~.dir-locals.el~, and the hide survives a rescan within the session; the header line shows a ~(!) N hidden~ note while anything is tucked away.  Restore everything with ~C-u C-k~ (~emeld-unhide-all~), or reset the whole view — hides, peeks, folds and narrowing — with ~C-c C-r~ (~emeld-reset-view~).  Use this when you want to declutter the view but stay interested in the item later; use ~&~ when the exclusion should be permanent.
+For a *temporary* tidy-up that you do not want recorded, ~C-k~ (~emeld-hide-at-point~) hides just the node at point — and, for a directory, its subtree — for this session only.  Nothing is written to ~.dir-locals.el~, and the hide survives a rescan within the session; the header line shows a ~(!) N hidden~ note while anything is tucked away.  If you hide a node by mistake, toggle ~H~ (~emeld-toggle-show-hidden~) to show all hidden nodes again, each marked with ~H~; press ~C-k~ on that node to remove its ~H~ mark, then ~H~ again to hide the rest.  Restore everything with ~C-u C-k~ (~emeld-unhide-all~), or reset the whole view — hides, the show-hidden toggle, peeks, folds and narrowing — with ~C-c C-r~ (~emeld-reset-view~).  Use this when you want to declutter the view but stay interested in the item later; use ~&~ when the exclusion should be permanent.
 
 * License
 
