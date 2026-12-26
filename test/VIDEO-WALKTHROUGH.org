@@ -90,36 +90,42 @@ Emacs theme (load-theme 'doom-lantern t)
 - ~m~ marks =to-copy.txt= on its current side.
 - ~C~ copies the marked file to the other side.
 - For =to-delete.txt=, mark the struck side and press ~C~ to delete it.
-- ~x~ deletes marked nodes from their marked sides.
 
-* 13. Undo log
+* 13. Deletion flags
+
+- ~d~ flags the file on the side at point for deletion (~D~); ~u~ / ~DEL~ / ~U~ clear flags and marks.
+- ~x~ deletes every flagged side (marks are ignored and survive).
+- ~* o~ flags every one-sided file on its existing side.
+- ~* t~ toggles marks on every file on the current side; ~% m~ marks files matching a regexp or glob.
+
+* 14. Undo log
 
 - ~s~ for sync menu
 - ~u~ undoes the last delete, copy, or applied change block.
 - ~l~ lists undoable operations, newest first.
 - Press ~u~ or ~RET~ on a row to undo that entry.
 
-* 14. Session hide
+* 15. Session hide
 
 - ~C-k~ hides the node at point for the current session.
 - ~H~ shows hidden nodes again, marked ~H~; ~C-k~ on one unhides it.
 - ~C-u C-k~ restores everything.
 
-* 15. Patch export
+* 16. Patch export
 
 - Press ~P~ to format the changes as a unified patch.
 
-* 16. Dired integration
+* 17. Dired integration
 
 - ~A~ opens the left side in Dired.
 - ~B~ opens the right side in Dired.
 
-* 17. Recent comparisons
+* 18. Recent comparisons
 
 - =M-x emeld-recent= reopens a previous comparison.
-- Or use ~d~ → ~r~ from the transient menu.
+- Or use ~C-d~ → ~r~ from the transient menu.
 
-* 18. Git revisions / history stepping
+* 19. Git revisions / history stepping
 
 - run =M-x emeld-git-diff=.
 - Compare =HEAD~1= with =[working tree]=.

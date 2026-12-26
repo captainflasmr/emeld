@@ -89,6 +89,7 @@ delete are disabled, since history cannot be written to."
                      when (emeld--group-active-default g)
                      collect (car g)))
       (setq emeld--marked-paths (make-hash-table :test 'equal))
+      (setq emeld--flagged-paths (make-hash-table :test 'equal))
       ;; The roots double as the repo root: harmless for any incidental path
       ;; join, and lets directory-oriented helpers fall back gracefully.
       (setq emeld--left-root repo
@@ -152,6 +153,7 @@ revision, ediff against the parent, fold the commit message, etc."
                        when (emeld--group-active-default g)
                        collect (car g)))
         (setq emeld--marked-paths (make-hash-table :test 'equal))
+        (setq emeld--flagged-paths (make-hash-table :test 'equal))
         (setq emeld--left-root repo
               emeld--right-root repo)
         (setq emeld--root-node (emeld-node-create

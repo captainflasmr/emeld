@@ -65,17 +65,18 @@
   | 8 | .gitignore respect | ~I= (off/on) | =ignored.log=, =build/output.txt= |
   | 9 | Jump to file | ~j=, complete a path | =src/main.el=, =many/f10.txt= |
   | 10 | Narrow and widen | ~C-x n n= (regexp, e.g. =src/= or =\\.el\\'=), ~C-x n w= | =src/=, =docs/=, =many/= |
-  | 11 | Mark, copy, delete | ~m= on =to-copy.txt=, ~C=; mark the struck side of =to-delete.txt=, ~C= deletes; ~x= deletes marked | =to-copy.txt=, =to-delete.txt=, =left-only-dir/= |
-  | 12 | Mirror sync (rsync) | ~R= (mirror), then ~C= on a directory | =left-only-dir/=, =copy-tree/= |
-  | 13 | Chunked built-in copy | Set ~emeld-copy-method= to =builtin= (or run with rsync absent), ~C= on =copy-tree/= | =copy-tree/= |
-  | 14 | Undo log | ~u= for the last operation; ~l= lists operations, ~u= on a row | after #11 |
-  | 15 | Session hide | ~C-k= hides/unhides the node at point, ~H= shows hidden nodes marked ~H= (~C-k= on a marked row unhides it), ~C-u C-k= restores everything, ~C-c C-r= resets the whole view | =many/=, =docs/= |
-  | 16 | Patch export | ~P= writes a unified patch of the changes | after #5 |
-  | 17 | Dired integration | ~A= / ~B= open the left/right side in dired | any file or directory |
-  | 18 | Recent comparisons | ~M-x emeld-recent= (or ~d= → ~r=) | — |
-  | 19 | Git revisions | ~?= → ~T= → ~G= (or =M-x emeld-git-diff=); compare =HEAD~1= with =[working tree]= | =test/example/git-repo= |
-  | 20 | Git history stepping | ~?= → ~T= → ~H=, start from =HEAD=, then ~,= / ~.= (steps through to the working-tree slot) | git demo repo |
-  | 21 | Git commit context and patch | ~c= on the commit block; ~P= | git demo repo |
+  | 11 | Mark and copy | ~m= on =to-copy.txt=, ~C=; mark the struck side of =to-delete.txt=, ~C= deletes | =to-copy.txt=, =to-delete.txt=, =left-only-dir/= |
+  | 12 | Deletion flags | ~d= flags the current side (~D=; snaps to the existing side), ~x= deletes flagged sides only (marks survive), ~u=/~DEL=/~U= clear flags and marks, ~* o= flags one-sided files, ~* t= toggles marks on this side, ~% m= marks matching files | =left-only-dir/=, =to-delete.txt=, =many/= |
+  | 13 | Mirror sync (rsync) | ~R= (mirror), then ~C= on a directory | =left-only-dir/=, =copy-tree/= |
+  | 14 | Chunked built-in copy | Set =emeld-copy-method= to =builtin= (or run with rsync absent), ~C= on =copy-tree/= | =copy-tree/= |
+  | 15 | Undo log | ~u= for the last operation; ~l= lists operations, ~u= on a row | after #11 or #12 |
+  | 16 | Session hide | ~C-k= hides/unhides the node at point, ~H= shows hidden nodes marked ~H= (~C-k= on a marked row unhides it), ~C-u C-k= restores everything, ~C-c C-r= resets the whole view | =many/=, =docs/= |
+  | 17 | Patch export | ~P= writes a unified patch of the changes | after #5 |
+  | 18 | Dired integration | ~A= / ~B= open the left/right side in dired | any file or directory |
+  | 19 | Recent comparisons | ~M-x emeld-recent= (or ~C-d= → ~r=) | — |
+  | 20 | Git revisions | ~?= → ~T= → ~G= (or =M-x emeld-git-diff=); compare =HEAD~1= with =[working tree]= | =test/example/git-repo= |
+  | 21 | Git history stepping | ~?= → ~T= → ~H=, start from =HEAD=, then ~,= / ~.= (steps through to the working-tree slot) | git demo repo |
+  | 22 | Git commit context and patch | ~c= on the commit block; ~P= | git demo repo |
 
   Recording notes:
 

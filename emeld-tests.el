@@ -1635,6 +1635,15 @@ Peek lines are skipped (they carry the file's node property too)."
         (forward-line 1)))
     (nreverse out)))
 
+(defun emeld-test--mark-cell (node side)
+  "Return the buffer position of NODE's rendered mark cell on SIDE."
+  (save-excursion
+    (let ((row (emeld--jump-row node)))
+      (when row
+        (goto-char row)
+        (text-property-any (line-beginning-position) (line-end-position)
+                           'emeld-mark-cell side)))))
+
 (defun emeld-test--scan-tree (left right)
   "Build and return an emeld root node by diffing LEFT and RIGHT.
 The caller must have set the comparison roots and display toggles."
@@ -2605,41 +2614,1262 @@ drilling once nothing below them remains unscanned."
       (should-not (emeld--node-visible-p same-dir))
       (should (emeld--node-visible-p diff-dir)))))
 
-(ert-deftest emeld-delete-marked-side-aware ()
-  "`emeld-delete' with marks deletes each node from its marked side(s)."
+(ert-deftest emeld-delete-ignores-marks ()
+  "`emeld-delete' ignores marks; with no flags it deletes the node at point."
   (let* ((left (make-temp-file "emeld-left" t))
-         (right (make-temp-file "emeld-right" t)))
+         (right (make-temp-file "emeld-right" t))
+         (tmp (make-temp-file "emeld-trash" t))
+         (trash-directory (expand-file-name "TRASH" tmp)))
     (unwind-protect
         (progn
-          (make-directory (expand-file-name "sub" left))
-          (dolist (f '("a.txt" "b.txt" "sub/c.txt"))
-            (with-temp-file (expand-file-name f left) (insert "x")))
-          (dolist (f '("a.txt" "d.txt"))
-            (with-temp-file (expand-file-name f right) (insert "x")))
+          (dolist (f '("a.txt" "b.txt" "c.txt"))
+            (with-temp-file (expand-file-name f left) (insert "left")))
+          (dolist (f '("a.txt" "c.txt"))
+            (with-temp-file (expand-file-name f right) (insert "right")))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--flagged-paths (make-hash-table :test #'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (let* ((root (emeld-node-create :name "root" :is-dir t
+                                            :expanded t
+                                            :left-path emeld--left-root
+                                            :right-path emeld--right-root))
+                   (a (emeld-node-create
+                       :name "a.txt" :parent root :diff-status 'different
+                       :left-path (expand-file-name "a.txt" left)
+                       :right-path (expand-file-name "a.txt" right)))
+                   (b (emeld-node-create
+                       :name "b.txt" :parent root :diff-status 'left-only
+                       :left-path (expand-file-name "b.txt" left)))
+                   (c (emeld-node-create
+                       :name "c.txt" :parent root :diff-status 'different
+                       :left-path (expand-file-name "c.txt" left)
+                       :right-path (expand-file-name "c.txt" right))))
+              (setf (emeld-node-children root) (list a b c)
+                    emeld--root-node root)
+              ;; Marks on both sides are ignored and survive the delete.
+              (emeld--set-mark "a.txt" 'left t)
+              (emeld--set-mark "a.txt" 'right t)
+              (emeld--set-mark "c.txt" 'left t)
+              (emeld--render)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                ;; Point on b.txt's left side: deletes b.txt from the left.
+                (goto-char (emeld--jump-row b))
+                (emeld-delete)
+                (should-not (file-exists-p (expand-file-name "b.txt" left)))
+                ;; Every marked file is untouched; marks remain.
+                (should (file-exists-p (expand-file-name "a.txt" left)))
+                (should (file-exists-p (expand-file-name "a.txt" right)))
+                (should (file-exists-p (expand-file-name "c.txt" left)))
+                (should (file-exists-p (expand-file-name "c.txt" right)))
+                (should (emeld--marked-side-p "a.txt" 'left))
+                (should (emeld--marked-side-p "a.txt" 'right))
+                (should (emeld--marked-side-p "c.txt" 'left))
+                ;; Point on c.txt's right side: deletes only that side.
+                (goto-char (emeld--jump-row c))
+                (move-to-column emeld--column-width)
+                (emeld-delete)
+                (should (file-exists-p (expand-file-name "c.txt" left)))
+                (should-not (file-exists-p (expand-file-name "c.txt" right)))
+                (should (emeld--marked-side-p "c.txt" 'left))
+                (should-not (emeld--marked-side-p "c.txt" 'right))))))
+      (delete-directory left t)
+      (delete-directory right t)
+      (delete-directory tmp t))))
+
+;;;; ─── Deletion flags (Dired parity) ──────────────────────────────
+
+(ert-deftest emeld-flag-render-glyph-and-face ()
+  "Flagged nodes render D with `emeld-flag-face' on each flagged side."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (left-only (emeld-node-create :name "left.txt" :parent root
+                                         :left-path "/x/left.txt"
+                                         :diff-status 'left-only))
+           (both (emeld-node-create :name "both.txt" :parent root
+                                    :left-path "/x/both.txt"
+                                    :right-path "/y/both.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children root) (list left-only both)
+            emeld--root-node root)
+      (emeld--set-flag "left.txt" 'left t)
+      (emeld--set-flag "both.txt" 'left t)
+      (emeld--set-flag "both.txt" 'right t)
+      (emeld--render)
+      (let ((lp (emeld-test--mark-cell left-only 'left))
+            (rp (emeld-test--mark-cell left-only 'right))
+            (bl (emeld-test--mark-cell both 'left))
+            (br (emeld-test--mark-cell both 'right)))
+        (should (eq ?D (char-after lp)))
+        (should (eq 'emeld-flag-face (get-text-property lp 'face)))
+        (should (eq ?\s (char-after rp)))
+        (should-not (get-text-property rp 'face))
+        (should (eq ?D (char-after bl)))
+        (should (eq 'emeld-flag-face (get-text-property bl 'face)))
+        (should (eq ?D (char-after br)))
+        (should (eq 'emeld-flag-face (get-text-property br 'face))))
+      ;; Clearing the flag restores the blank cell.
+      (emeld--set-flag "left.txt" 'left nil)
+      (emeld--render)
+      (let ((lp (emeld-test--mark-cell left-only 'left)))
+        (should (eq ?\s (char-after lp)))
+        (should-not (get-text-property lp 'face))))))
+
+(ert-deftest emeld-flag-render-priority-over-mark ()
+  "A deletion flag takes priority over a mark; clearing it reveals the mark."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (node (emeld-node-create :name "f.txt" :parent root
+                                    :left-path "/x/f.txt"
+                                    :right-path "/y/f.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children root) (list node)
+            emeld--root-node root)
+      (emeld--set-mark "f.txt" 'left t)
+      (emeld--set-flag "f.txt" 'left t)
+      (emeld--render)
+      (let ((cell (emeld-test--mark-cell node 'left)))
+        (should (eq ?D (char-after cell)))
+        (should (eq 'emeld-flag-face (get-text-property cell 'face))))
+      ;; The mark is still there underneath the flag.
+      (emeld--set-flag "f.txt" 'left nil)
+      (emeld--render)
+      (let ((cell (emeld-test--mark-cell node 'left)))
+        (should (eq ?* (char-after cell)))
+        (should (eq 'font-lock-keyword-face (get-text-property cell 'face))))
+      (emeld--set-mark "f.txt" 'left nil)
+      (emeld--render)
+      (should (eq ?\s (char-after (emeld-test--mark-cell node 'left)))))))
+
+(ert-deftest emeld-flag-state-set-and-lazy-table ()
+  "`emeld--set-flag' tracks sides, removes empty keys and lazily creates the table."
+  (let ((emeld--flagged-paths nil))
+    (should-not (emeld--flagged-sides "x"))
+    (should-not (emeld--flagged-side-p "x" 'left))
+    (emeld--set-flag "x" 'left t)
+    (should (hash-table-p emeld--flagged-paths))
+    (should (emeld--flagged-side-p "x" 'left))
+    (should-not (emeld--flagged-side-p "x" 'right))
+    (emeld--set-flag "x" 'right t)
+    (should (= 2 (length (emeld--flagged-sides "x"))))
+    (should (emeld--flagged-side-p "x" 'left))
+    (should (emeld--flagged-side-p "x" 'right))
+    (emeld--set-flag "x" 'left nil)
+    (should-not (emeld--flagged-side-p "x" 'left))
+    (should (emeld--flagged-side-p "x" 'right))
+    (should (gethash "x" emeld--flagged-paths))
+    (emeld--set-flag "x" 'right nil)
+    (should-not (gethash "x" emeld--flagged-paths))
+    (should (hash-table-p emeld--flagged-paths))))
+
+(ert-deftest emeld-set-mark-lazy-init ()
+  "`emeld--set-mark' lazily creates `emeld--marked-paths' and drops empty keys."
+  (let ((emeld--marked-paths nil))
+    (emeld--set-mark "x" 'left t)
+    (should (hash-table-p emeld--marked-paths))
+    (should (emeld--marked-side-p "x" 'left))
+    (emeld--set-mark "x" 'left nil)
+    (should-not (gethash "x" emeld--marked-paths))
+    (let ((emeld--marked-paths nil))
+      (emeld--set-mark "y" 'left nil)
+      (should-not emeld--marked-paths))))
+
+(ert-deftest emeld-flag-alignment-filename-initial-glyphs ()
+  "Filenames starting with D or * align onto their first character."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (dnode (emeld-node-create :name "Dfile.txt" :parent root
+                                     :left-path "/x/Dfile.txt"
+                                     :right-path "/y/Dfile.txt"
+                                     :diff-status 'different))
+           (snode (emeld-node-create :name "*star.txt" :parent root
+                                     :left-path "/x/*star.txt"
+                                     :right-path "/y/*star.txt"
+                                     :diff-status 'different))
+           (nnode (emeld-node-create :name "normal.txt" :parent root
+                                     :left-path "/x/normal.txt"
+                                     :right-path "/y/normal.txt"
+                                     :diff-status 'different)))
+      (setf (emeld-node-children root) (list dnode snode nnode)
+            emeld--root-node root)
+      (emeld--render)
+      (dolist (node (list dnode snode nnode))
+        (let ((name (emeld-node-name node)))
+          (goto-char (emeld--jump-row node))
+          (emeld--move-to-node-name nil)
+          (should (looking-at-p (regexp-quote name)))
+          (should (eql (char-after) (string-to-char name)))
+          (goto-char (emeld--jump-row node))
+          (emeld--move-to-node-name t)
+          (should (looking-at-p (regexp-quote name)))
+          (should (eql (char-after) (string-to-char name))))))))
+
+(ert-deftest emeld-flag-alignment-flagged-row ()
+  "Alignment skips the D flag cell and lands on the name on both sides."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (node (emeld-node-create :name "flagged.txt" :parent root
+                                    :left-path "/x/flagged.txt"
+                                    :right-path "/y/flagged.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children root) (list node)
+            emeld--root-node root)
+      (emeld--set-flag "flagged.txt" 'left t)
+      (emeld--set-flag "flagged.txt" 'right t)
+      (emeld--render)
+      (let ((row (emeld--jump-row node)))
+        (goto-char row)
+        (should (looking-at-p "D "))
+        (goto-char row)
+        (move-to-column emeld--column-width)
+        (should (eq ?D (char-after))))
+      (goto-char (emeld--jump-row node))
+      (emeld--move-to-node-name nil)
+      (should (looking-at-p "flagged\\.txt"))
+      (goto-char (emeld--jump-row node))
+      (emeld--move-to-node-name t)
+      (should (looking-at-p "flagged\\.txt"))
+      (should (>= (current-column) emeld--column-width)))))
+
+(ert-deftest emeld-flag-delete-flags-side-and-advances ()
+  "`d' flags the side at point and advances to the next line on that side."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a.txt" :right-path "/y/a.txt"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b.txt" :right-path "/y/b.txt"
+                                 :diff-status 'different)))
+      (setf (emeld-node-children root) (list a b)
+            emeld--root-node root)
+      (emeld--render)
+      ;; Left column.
+      (goto-char (emeld--jump-row a))
+      (emeld-flag-delete)
+      (should (emeld--flagged-side-p "a.txt" 'left))
+      (should-not (emeld--flagged-side-p "a.txt" 'right))
+      (should (eq ?D (char-after (emeld-test--mark-cell a 'left))))
+      (should (eq b (emeld--current-node)))
+      (should (looking-at-p "b\\.txt"))
+      (should (< (current-column) emeld--column-width))
+      ;; Right column.
+      (goto-char (emeld--jump-row a))
+      (move-to-column emeld--column-width)
+      (emeld-flag-delete)
+      (should (emeld--flagged-side-p "a.txt" 'right))
+      (should (eq ?D (char-after (emeld-test--mark-cell a 'right))))
+      (should (eq b (emeld--current-node)))
+      (should (looking-at-p "b\\.txt"))
+      (should (>= (current-column) emeld--column-width)))))
+
+(ert-deftest emeld-flag-delete-snaps-from-empty-side ()
+  "Flagging an empty side resolves to the side that has the file."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld-show-strikethrough t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (left-only (emeld-node-create :name "only-left.txt" :parent root
+                                         :left-path "/x/only-left.txt"
+                                         :diff-status 'left-only))
+           (right-only (emeld-node-create :name "only-right.txt" :parent root
+                                          :right-path "/y/only-right.txt"
+                                          :diff-status 'right-only)))
+      (setf (emeld-node-children root) (list left-only right-only)
+            emeld--root-node root)
+      (emeld--render)
+      ;; Right column of a left-only file with strikethrough selected.
+      (goto-char (emeld--jump-row left-only))
+      (move-to-column emeld--column-width)
+      (emeld-flag-delete)
+      (should (emeld--flagged-side-p "only-left.txt" 'left))
+      (should-not (emeld--flagged-side-p "only-left.txt" 'right))
+      ;; Left column of a right-only file with strikethrough selected.
+      (goto-char (emeld--jump-row right-only))
+      (emeld-flag-delete)
+      (should (emeld--flagged-side-p "only-right.txt" 'right))
+      (should-not (emeld--flagged-side-p "only-right.txt" 'left)))))
+
+(ert-deftest emeld-flag-delete-no-file-errors ()
+  "Flagging a node with no file on either side signals an error."
+  (with-temp-buffer
+    (setq-local emeld--git-mode nil
+                emeld--column-width 40
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal))
+    (let ((node (emeld-node-create :name "empty.txt" :diff-status 'different)))
+      (insert (propertize "empty.txt" 'emeld-node node))
+      (goto-char (point-min))
+      (should (equal "No file at point"
+                     (condition-case err
+                         (progn (emeld-flag-delete) nil)
+                       (user-error (error-message-string err))))))))
+
+(ert-deftest emeld-flag-delete-root-guard ()
+  "The comparison root cannot be flagged for deletion."
+  (with-temp-buffer
+    (setq-local emeld--git-mode nil
+                emeld--column-width 40
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal))
+    (let ((root (emeld-node-create :name "root" :is-dir t
+                                   :left-path "/x/" :right-path "/y/")))
+      (setq-local emeld--root-node root)
+      (insert (propertize "root" 'emeld-node root))
+      (goto-char (point-min))
+      (should (equal "Cannot flag the root node"
+                     (condition-case err
+                         (progn (emeld-flag-delete) nil)
+                       (user-error (error-message-string err)))))
+      (should (= 0 (hash-table-count emeld--flagged-paths))))))
+
+(ert-deftest emeld-flag-delete-git-guard ()
+  "Flagging for deletion is refused in git mode."
+  (with-temp-buffer
+    (setq-local emeld--git-mode t)
+    (should (equal "Flagging for deletion is not available when comparing git revisions"
+                   (condition-case err
+                       (progn (emeld-flag-delete) nil)
+                     (user-error (error-message-string err)))))))
+
+(ert-deftest emeld-unmark-clears-flag-mark-and-advances ()
+  "`u' clears a flag, still clears marks, and advances on the same side."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a.txt" :right-path "/y/a.txt"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b.txt" :right-path "/y/b.txt"
+                                 :diff-status 'different)))
+      (setf (emeld-node-children root) (list a b)
+            emeld--root-node root)
+      (emeld--set-mark "a.txt" 'left t)
+      (emeld--set-flag "a.txt" 'left t)
+      (emeld--set-mark "a.txt" 'right t)
+      (emeld--set-flag "b.txt" 'left t)
+      (emeld--render)
+      (goto-char (emeld--jump-row a))
+      (emeld-unmark)
+      (should-not (emeld--flagged-side-p "a.txt" 'left))
+      (should-not (emeld--marked-side-p "a.txt" 'left))
+      (should (emeld--marked-side-p "a.txt" 'right))
+      (should (emeld--flagged-side-p "b.txt" 'left))
+      (should (eq b (emeld--current-node)))
+      (should (looking-at-p "b\\.txt"))
+      (should (< (current-column) emeld--column-width))
+      ;; b.txt has only a flag; u clears it too.
+      (goto-char (emeld--jump-row b))
+      (emeld-unmark)
+      (should-not (emeld--flagged-side-p "b.txt" 'left)))))
+
+(ert-deftest emeld-unmark-backward-clears-and-moves-up ()
+  "`DEL' clears mark/flag, moves up, and tolerates non-node lines."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a.txt" :right-path "/y/a.txt"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.txt" :parent root
+                                 :left-path "/x/b.txt" :right-path "/y/b.txt"
+                                 :diff-status 'different))
+           (c (emeld-node-create :name "c.txt" :parent root
+                                 :left-path "/x/c.txt" :right-path "/y/c.txt"
+                                 :diff-status 'different)))
+      (setf (emeld-node-children root) (list a b c)
+            emeld--root-node root)
+      (emeld--set-mark "b.txt" 'left t)
+      (emeld--set-flag "b.txt" 'left t)
+      (emeld--render)
+      (goto-char (emeld--jump-row b))
+      (emeld-unmark-backward)
+      (should-not (emeld--marked-side-p "b.txt" 'left))
+      (should-not (emeld--flagged-side-p "b.txt" 'left))
+      (should (eq a (emeld--current-node)))
+      ;; At the header (a non-node line) or beginning of buffer it just moves.
+      (goto-char (point-min))
+      (should-not (condition-case err
+                      (progn (emeld-unmark-backward) nil)
+                    (error err)))
+      (should (= 1 (line-number-at-pos))))
+    ;; A buffer with no nodes at all.
+    (with-temp-buffer
+      (setq-local emeld--column-width 40
+                  emeld--marked-paths (make-hash-table :test #'equal)
+                  emeld--flagged-paths (make-hash-table :test #'equal))
+      (insert "plain line\nanother line\n")
+      (goto-char (point-min))
+      (forward-line 1)
+      (emeld-unmark-backward)
+      (should (= 1 (line-number-at-pos)))
+      (goto-char (point-min))
+      (emeld-unmark-backward)
+      (should (= 1 (line-number-at-pos))))))
+
+(ert-deftest emeld-unmark-all-clears-marks-and-flags ()
+  "`U' clears both marks and deletion flags and reports the reset."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil
+                emeld--root-node (emeld-node-create :name "root"
+                                                    :is-dir t :expanded t))
+    (emeld--set-mark "a.txt" 'left t)
+    (emeld--set-mark "b.txt" 'right t)
+    (emeld--set-flag "a.txt" 'left t)
+    (emeld--set-flag "b.txt" 'right t)
+    (let (msg)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (setq msg (apply #'format fmt args)))))
+        (emeld-unmark-all))
+      (should (= 0 (hash-table-count emeld--marked-paths)))
+      (should (= 0 (hash-table-count emeld--flagged-paths)))
+      (should (equal "Marks and flags cleared" msg)))))
+
+(ert-deftest emeld-toggle-marks-by-side ()
+  "`* t' toggles marks for files on the point's side and leaves flags alone."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (both (emeld-node-create :name "both.txt" :parent root
+                                    :left-path "/x/both.txt"
+                                    :right-path "/y/both.txt"
+                                    :diff-status 'different))
+           (left-only (emeld-node-create :name "left.txt" :parent root
+                                         :left-path "/x/left.txt"
+                                         :diff-status 'left-only))
+           (right-only (emeld-node-create :name "right.txt" :parent root
+                                          :right-path "/y/right.txt"
+                                          :diff-status 'right-only))
+           (dir (emeld-node-create :name "dir" :is-dir t :parent root
+                                   :expanded t
+                                   :left-path "/x/dir" :right-path "/y/dir"
+                                   :diff-status 'different))
+           (inner (emeld-node-create :name "inner.txt" :parent dir
+                                     :left-path "/x/dir/inner.txt"
+                                     :right-path "/y/dir/inner.txt"
+                                     :diff-status 'different)))
+      (setf (emeld-node-children dir) (list inner)
+            (emeld-node-children root) (list both left-only right-only dir)
+            emeld--root-node root)
+      ;; Pre-existing right mark on `both' is untouched by a left toggle.
+      (emeld--set-mark "both.txt" 'right t)
+      (emeld--set-flag "both.txt" 'left t)
+      (emeld--set-flag "both.txt" 'right t)
+      (emeld--render)
+      (goto-char (emeld--jump-row both))
+      (emeld-toggle-marks)
+      (should (emeld--marked-side-p "both.txt" 'left))
+      (should (emeld--marked-side-p "left.txt" 'left))
+      (should (emeld--marked-side-p "dir/inner.txt" 'left))
+      (should-not (emeld--marked-side-p "right.txt" 'left))
+      (should-not (gethash "dir" emeld--marked-paths))
+      (should (emeld--marked-side-p "both.txt" 'right))
+      (should (emeld--flagged-side-p "both.txt" 'left))
+      (should (emeld--flagged-side-p "both.txt" 'right))
+      ;; Right-side toggle inverts right marks and skips left-only files.
+      (goto-char (emeld--jump-row both))
+      (move-to-column emeld--column-width)
+      (emeld-toggle-marks)
+      (should-not (emeld--marked-side-p "both.txt" 'right))
+      (should (emeld--marked-side-p "right.txt" 'right))
+      (should (emeld--marked-side-p "dir/inner.txt" 'right))
+      (should-not (emeld--marked-side-p "left.txt" 'right))
+      (should (emeld--marked-side-p "both.txt" 'left))
+      (should (emeld--marked-side-p "left.txt" 'left))
+      (should (emeld--flagged-side-p "both.txt" 'left))
+      (should (emeld--flagged-side-p "both.txt" 'right)))))
+
+(ert-deftest emeld-mark-regexp-marks-side ()
+  "`% m' regexp marks matching files on the point's side."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.el" :parent root
+                                 :left-path "/x/a.el" :right-path "/y/a.el"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.el" :parent root
+                                 :left-path "/x/b.el" :right-path "/y/b.el"
+                                 :diff-status 'different))
+           (c (emeld-node-create :name "c.el" :parent root
+                                 :right-path "/y/c.el"
+                                 :diff-status 'right-only))
+           (note (emeld-node-create :name "note.txt" :parent root
+                                    :left-path "/x/note.txt"
+                                    :right-path "/y/note.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children root) (list a b c note)
+            emeld--root-node root)
+      (emeld--set-mark "a.el" 'right t)
+      (emeld--render)
+      (goto-char (emeld--jump-row a))
+      (emeld-mark-regexp "\\.el$")
+      (should (emeld--marked-side-p "a.el" 'left))
+      (should (emeld--marked-side-p "a.el" 'right))
+      (should (emeld--marked-side-p "b.el" 'left))
+      (should-not (emeld--marked-side-p "b.el" 'right))
+      (should-not (emeld--marked-side-p "c.el" 'left))
+      (should-not (emeld--marked-side-p "note.txt" 'left))
+      ;; Right column marks right-side matches, including right-only `c.el'.
+      (clrhash emeld--marked-paths)
+      (goto-char (emeld--jump-row note))
+      (move-to-column emeld--column-width)
+      (emeld-mark-regexp "\\.el$")
+      (should (emeld--marked-side-p "a.el" 'right))
+      (should (emeld--marked-side-p "b.el" 'right))
+      (should (emeld--marked-side-p "c.el" 'right))
+      (should-not (emeld--marked-side-p "note.txt" 'right))
+      (should-not (emeld--marked-side-p "a.el" 'left)))))
+
+(ert-deftest emeld-mark-regexp-glob-and-prefix ()
+  "`% m' auto-detects globs and a prefix argument forces glob mode."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (a (emeld-node-create :name "a.txt" :parent root
+                                 :left-path "/x/a.txt" :right-path "/y/a.txt"
+                                 :diff-status 'different))
+           (b (emeld-node-create :name "b.el" :parent root
+                                 :left-path "/x/b.el" :right-path "/y/b.el"
+                                 :diff-status 'different))
+           (hidden-dot (emeld-node-create :name ".hidden.txt" :parent root
+                                          :left-path "/x/.hidden.txt"
+                                          :right-path "/y/.hidden.txt"
+                                          :diff-status 'different)))
+      (setf (emeld-node-children root) (list a b hidden-dot)
+            emeld--root-node root)
+      (emeld--render)
+      (goto-char (emeld--jump-row a))
+      (emeld-mark-regexp "*.txt")
+      (should (emeld--marked-side-p "a.txt" 'left))
+      (should (emeld--marked-side-p ".hidden.txt" 'left))
+      (should-not (emeld--marked-side-p "b.el" 'left))
+      (should-not (emeld--marked-side-p "a.txt" 'right))
+      ;; `.*' looks like a regexp; a prefix argument forces glob semantics,
+      ;; where it matches only the dotfile.
+      (clrhash emeld--marked-paths)
+      (goto-char (emeld--jump-row a))
+      (let ((current-prefix-arg '(4)))
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (&rest _) ".*")))
+          (call-interactively #'emeld-mark-regexp)))
+      (should (emeld--marked-side-p ".hidden.txt" 'left))
+      (should-not (emeld--marked-side-p "a.txt" 'left))
+      (should-not (emeld--marked-side-p "b.el" 'left)))))
+
+(ert-deftest emeld-flag-orphans-flags-one-sided-files ()
+  "`* o' flags one-sided files (including under one-sided dirs), not dirs."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (both (emeld-node-create :name "both.txt" :parent root
+                                    :left-path "/x/both.txt"
+                                    :right-path "/y/both.txt"
+                                    :diff-status 'different))
+           (left (emeld-node-create :name "left.txt" :parent root
+                                    :left-path "/x/left.txt"
+                                    :diff-status 'left-only))
+           (right (emeld-node-create :name "right.txt" :parent root
+                                     :right-path "/y/right.txt"
+                                     :diff-status 'right-only))
+           (dir-l (emeld-node-create :name "dir-l" :is-dir t :parent root
+                                     :expanded t :diff-status 'left-only
+                                     :left-path "/x/dir-l"))
+           (inside (emeld-node-create :name "inside.txt" :parent dir-l
+                                      :left-path "/x/dir-l/inside.txt"
+                                      :diff-status 'left-only))
+           (dir-b (emeld-node-create :name "dir-b" :is-dir t :parent root
+                                     :expanded t :diff-status 'different
+                                     :left-path "/x/dir-b"
+                                     :right-path "/y/dir-b")))
+      (setf (emeld-node-children dir-l) (list inside)
+            (emeld-node-children root) (list both left right dir-l dir-b)
+            emeld--root-node root)
+      (let (msg)
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (setq msg (apply #'format fmt args)))))
+          (emeld-flag-orphans))
+        (should (emeld--flagged-side-p "left.txt" 'left))
+        (should (emeld--flagged-side-p "right.txt" 'right))
+        (should (emeld--flagged-side-p "dir-l/inside.txt" 'left))
+        (should-not (emeld--flagged-side-p "both.txt" 'left))
+        (should-not (emeld--flagged-side-p "both.txt" 'right))
+        (should-not (emeld--flagged-side-p "dir-l" 'left))
+        (should-not (emeld--flagged-side-p "dir-b" 'left))
+        (should-not (emeld--flagged-side-p "dir-b" 'right))
+        (should (= 3 (hash-table-count emeld--flagged-paths)))
+        (should (equal "Flagged 3 one-sided files" msg))))))
+
+(ert-deftest emeld-flag-orphans-no-one-sided ()
+  "`* o' reports when there are no one-sided files."
+  (with-temp-buffer
+    (setq-local emeld--status-phase 'done
+                emeld--marked-paths (make-hash-table :test #'equal)
+                emeld--flagged-paths (make-hash-table :test #'equal)
+                emeld--hidden-paths nil
+                emeld--left-root "/x/"
+                emeld--right-root "/y/"
+                emeld--column-width 40
+                emeld-show-file-meta nil
+                emeld-show-same nil
+                emeld-show-files t
+                emeld-show-added t
+                emeld-show-different t
+                emeld--git-mode nil)
+    (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+           (both (emeld-node-create :name "both.txt" :parent root
+                                    :left-path "/x/both.txt"
+                                    :right-path "/y/both.txt"
+                                    :diff-status 'different)))
+      (setf (emeld-node-children root) (list both)
+            emeld--root-node root)
+      (let (msg)
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (setq msg (apply #'format fmt args)))))
+          (emeld-flag-orphans))
+        (should (= 0 (hash-table-count emeld--flagged-paths)))
+        (should (equal "No one-sided files" msg))))))
+
+(ert-deftest emeld-flag-orphans-git-guard ()
+  "`* o' is refused in git mode."
+  (with-temp-buffer
+    (setq-local emeld--git-mode t)
+    (should (equal "Flagging for deletion is not available when comparing git revisions"
+                   (condition-case err
+                       (progn (emeld-flag-orphans) nil)
+                     (user-error (error-message-string err)))))))
+
+(ert-deftest emeld-delete-flagged-batch-confirm ()
+  "Confirming `x' deletes only flagged sides, clears flags and keeps marks."
+  (let* ((base (make-temp-file "emeld-flagdel" t))
+         (left (expand-file-name "left/" base))
+         (right (expand-file-name "right/" base))
+         (trash-directory (expand-file-name "TRASH" base)))
+    (unwind-protect
+        (progn
+          (make-directory left t)
+          (make-directory right t)
+          (with-temp-file (expand-file-name "onlyleft.txt" left) (insert "L"))
+          (with-temp-file (expand-file-name "both.txt" left) (insert "L"))
+          (with-temp-file (expand-file-name "both.txt" right) (insert "R"))
+          (with-temp-file (expand-file-name "keep.txt" left) (insert "KL"))
+          (with-temp-file (expand-file-name "keep.txt" right) (insert "KR"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root left
+                        emeld--right-root right
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test 'equal)
+                        emeld--flagged-paths (make-hash-table :test 'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (emeld--render)
+            (emeld--set-flag "onlyleft.txt" 'left t)
+            (emeld--set-flag "both.txt" 'right t)
+            (emeld--set-mark "keep.txt" 'left t)
+            (emeld--set-mark "both.txt" 'left t)
+            (let ((prompt nil))
+              (cl-letf (((symbol-function 'yes-or-no-p)
+                         (lambda (p) (setq prompt p) t)))
+                (emeld-delete))
+              (should (string-match-p
+                       (regexp-quote "Delete 2 flagged file(s)") prompt))
+              (should-not (file-exists-p (expand-file-name "onlyleft.txt" left)))
+              (should (file-exists-p (expand-file-name "both.txt" left)))
+              (should-not (file-exists-p (expand-file-name "both.txt" right)))
+              (should (file-exists-p (expand-file-name "keep.txt" left)))
+              (should (file-exists-p (expand-file-name "keep.txt" right)))
+              (should (= 0 (hash-table-count emeld--flagged-paths)))
+              (should (emeld--marked-side-p "keep.txt" 'left))
+              (should (emeld--marked-side-p "both.txt" 'left))
+              (should (null (emeld--find-node "onlyleft.txt")))
+              (should (eq 'left-only
+                          (emeld-node-diff-status
+                           (emeld--find-node "both.txt"))))
+              ;; Both deleted sides were logged with a real trash location.
+              (should (= 2 (length emeld--op-log)))
+              (dolist (op emeld--op-log)
+                (should (eq 'delete (plist-get op :type)))
+                (should (stringp (plist-get op :trash)))
+                (should (file-exists-p (plist-get op :trash)))
+                (should (plist-get op :time))
+                (should (eq nil (plist-get op :is-dir)))))))
+      (delete-directory base t))))
+
+(ert-deftest emeld-delete-flagged-decline ()
+  "Declining the `x' prompt deletes nothing and keeps flags."
+  (let* ((left (make-temp-file "emeld-fd-left" t))
+         (right (make-temp-file "emeld-fd-right" t))
+         (file (expand-file-name "f.txt" left)))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "data"))
+          (with-temp-buffer
+            (setq-local emeld--git-mode nil
+                        emeld--left-root (file-name-as-directory left)
+                        emeld--right-root (file-name-as-directory right)
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--flagged-paths (make-hash-table :test #'equal)
+                        emeld--op-log nil)
+            (emeld--set-flag "f.txt" 'left t)
+            (let ((prompt nil))
+              (cl-letf (((symbol-function 'yes-or-no-p)
+                         (lambda (p) (setq prompt p) nil))
+                        ((symbol-function 'emeld--delete-one)
+                         (lambda (&rest _) (error "must not delete"))))
+                (emeld-delete))
+              (should (string-match-p "Delete 1 flagged file" prompt))
+              (should (file-exists-p file))
+              (should (emeld--flagged-side-p "f.txt" 'left))
+              (should (null emeld--op-log)))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-delete-flagged-surgical-update ()
+  "Deleting flagged files updates only affected nodes without a full rescan."
+  (let* ((base (make-temp-file "emeld-flag-surg" t))
+         (left (expand-file-name "left/" base))
+         (right (expand-file-name "right/" base))
+         (trash-directory (expand-file-name "TRASH" base)))
+    (unwind-protect
+        (progn
+          (make-directory left t)
+          (make-directory right t)
+          (with-temp-file (expand-file-name "gone.txt" left) (insert "gone"))
+          (with-temp-file (expand-file-name "flip.txt" left) (insert "L"))
+          (with-temp-file (expand-file-name "flip.txt" right) (insert "R"))
+          (with-temp-file (expand-file-name "stay.txt" left) (insert "SL"))
+          (with-temp-file (expand-file-name "stay.txt" right) (insert "SR"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root left
+                        emeld--right-root right
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test 'equal)
+                        emeld--flagged-paths (make-hash-table :test 'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (emeld--render)
+            (should (= 3 emeld--change-count))
+            (emeld--set-flag "gone.txt" 'left t)
+            (emeld--set-flag "flip.txt" 'left t)
+            (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+                      ((symbol-function 'emeld-refresh)
+                       (lambda (&rest _) (error "unexpected full rescan"))))
+              (emeld-delete))
+            (should (null (emeld--find-node "gone.txt")))
+            (let ((flip (emeld--find-node "flip.txt")))
+              (should flip)
+              (should (eq 'right-only (emeld-node-diff-status flip)))
+              (should (null (emeld-node-left-path flip)))
+              (should (emeld-node-right-path flip)))
+            (should (eq 'different
+                        (emeld-node-diff-status (emeld--find-node "stay.txt"))))
+            (should (= 2 emeld--change-count))
+            (let ((rows (emeld-test--rendered-relpaths)))
+              (should-not (member "gone.txt" rows))
+              (should (member "flip.txt" rows))
+              (should (member "stay.txt" rows)))
+            (should-not (file-exists-p (expand-file-name "gone.txt" left)))
+            (should-not (file-exists-p (expand-file-name "flip.txt" left)))
+            (should (file-exists-p (expand-file-name "flip.txt" right)))))
+      (delete-directory base t))))
+
+(ert-deftest emeld-delete-flagged-directory-rescan ()
+  "Deleting a flagged directory one side relists its remaining children."
+  (let* ((base (make-temp-file "emeld-flag-dir" t))
+         (left (expand-file-name "left/" base))
+         (right (expand-file-name "right/" base))
+         (trash-directory (expand-file-name "TRASH" base)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "sub" left) t)
+          (make-directory (expand-file-name "sub" right) t)
+          (with-temp-file (expand-file-name "sub/leftonly.txt" left)
+            (insert "L"))
+          (with-temp-file (expand-file-name "sub/rightonly.txt" right)
+            (insert "R"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root left
+                        emeld--right-root right
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test 'equal)
+                        emeld--flagged-paths (make-hash-table :test 'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (setq-local emeld--root-node (emeld-test--scan-tree left right))
+            (emeld--render)
+            (let ((sub (emeld--find-node "sub")))
+              (should sub)
+              (should (emeld-node-is-dir sub))
+              (emeld--set-flag "sub" 'left t)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-delete))
+              (should-not (file-exists-p (expand-file-name "sub" left)))
+              (should (file-exists-p (expand-file-name "sub" right)))
+              (should (null (emeld-node-left-path sub)))
+              (should (emeld-node-right-path sub))
+              (should (eq 'right-only (emeld-node-diff-status sub)))
+              (should (emeld--find-node "sub/rightonly.txt"))
+              (should-not (emeld--find-node "sub/leftonly.txt"))
+              (let ((rows (emeld-test--rendered-relpaths)))
+                (should (member "sub" rows))
+                (should (member "sub/rightonly.txt" rows))
+                (should-not (member "sub/leftonly.txt" rows)))
+              (should (= 1 (length emeld--op-log)))
+              (should (eq t (plist-get (car emeld--op-log) :is-dir))))))
+      (delete-directory base t))))
+
+(ert-deftest emeld-delete-flagged-missing-path ()
+  "A flagged path already gone from disk is dropped from the tree by `x'."
+  (let* ((left (make-temp-file "emeld-flag-miss-l" t))
+         (right (make-temp-file "emeld-flag-miss-r" t)))
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local emeld--status-phase 'done
+                      emeld--left-root (file-name-as-directory left)
+                      emeld--right-root (file-name-as-directory right)
+                      emeld--column-width 40
+                      emeld--marked-paths (make-hash-table :test #'equal)
+                      emeld--flagged-paths (make-hash-table :test #'equal)
+                      emeld--hidden-paths nil
+                      emeld-show-file-meta nil
+                      emeld-show-same nil
+                      emeld-show-files t
+                      emeld-show-added t
+                      emeld-show-different t
+                      emeld--git-mode nil)
+          (let* ((root (emeld-node-create :name "root" :is-dir t :expanded t))
+                 (ghost (emeld-node-create
+                         :name "ghost.txt" :parent root
+                         :left-path (expand-file-name "ghost.txt" left)
+                         :diff-status 'left-only)))
+            (setf (emeld-node-children root) (list ghost)
+                  emeld--root-node root)
+            (emeld--render)
+            (should (member "ghost.txt" (emeld-test--rendered-relpaths)))
+            (emeld--set-flag "ghost.txt" 'left t)
+            (let (msg)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+                        ((symbol-function 'emeld--delete-one)
+                         (lambda (&rest _) (error "must not delete")))
+                        ((symbol-function 'message)
+                         (lambda (fmt &rest args)
+                           (setq msg (apply #'format fmt args)))))
+                (emeld-delete))
+              (should (string-match-p "already gone" msg)))
+            (should (null (emeld--find-node "ghost.txt")))
+            (should-not (member "ghost.txt"
+                                (emeld-test--rendered-relpaths)))
+            (should (= 0 emeld--change-count))
+            (should (= 0 (hash-table-count emeld--flagged-paths)))))
+      (delete-directory left t)
+      (delete-directory right t))))
+
+(ert-deftest emeld-delete-flagged-preserves-one-sided-ancestor ()
+  "Deleting the only file in a left-only dir keeps the dir left-only."
+  (let* ((base (make-temp-file "emeld-flag-anc" t))
+         (left (expand-file-name "left/" base))
+         (right (expand-file-name "right/" base))
+         (trash-directory (expand-file-name "TRASH" base)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "sub" left) t)
+          (make-directory right t)
+          (with-temp-file (expand-file-name "sub/a.txt" left) (insert "a"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root left
+                        emeld--right-root right
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test 'equal)
+                        emeld--flagged-paths (make-hash-table :test 'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (let* ((root (emeld-node-create
+                          :name "root" :is-dir t :expanded t
+                          :left-path left :right-path right
+                          :diff-status 'different))
+                   (sub (emeld-node-create
+                         :name "sub" :is-dir t :parent root :expanded t
+                         :left-path (expand-file-name "sub" left)
+                         :diff-status 'left-only))
+                   (a (emeld-node-create
+                       :name "a.txt" :parent sub
+                       :left-path (expand-file-name "sub/a.txt" left)
+                       :diff-status 'left-only)))
+              (setf (emeld-node-children root) (list sub)
+                    (emeld-node-children sub) (list a)
+                    emeld--root-node root)
+              (emeld--render)
+              (should (member "sub" (emeld-test--rendered-relpaths)))
+              (emeld--set-flag "sub/a.txt" 'left t)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-delete))
+              (should (null (emeld--find-node "sub/a.txt")))
+              (should (eq 'left-only (emeld-node-diff-status sub)))
+              (should (emeld--node-visible-p sub))
+              (should (member "sub" (emeld-test--rendered-relpaths))))))
+      (delete-directory base t))))
+
+(ert-deftest emeld-delete-no-flags-point-delete-logs-undo ()
+  "The no-flags point-delete fallback logs a restorable delete entry."
+  (let* ((left (make-temp-file "emeld-left" t))
+         (right (make-temp-file "emeld-right" t))
+         (tmp (make-temp-file "emeld-trash" t))
+         (trash-directory (expand-file-name "TRASH" tmp))
+         (path (expand-file-name "v.txt" left)))
+    (unwind-protect
+        (progn
+          (with-temp-file path (insert "data"))
           (with-temp-buffer
             (setq-local emeld--left-root left
                         emeld--right-root right
                         emeld--column-width 40
-                        emeld--marked-paths (make-hash-table :test #'equal))
-            ;; a.txt marked on BOTH sides; b.txt + sub/c.txt on the left only;
-            ;; d.txt unmarked (must survive).
-            (emeld--set-mark "a.txt" 'left t)
-            (emeld--set-mark "a.txt" 'right t)
-            (emeld--set-mark "b.txt" 'left t)
-            (emeld--set-mark "sub/c.txt" 'left t)
-            (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
-                      ((symbol-function 'emeld-refresh) (lambda () nil)))
-              (emeld-delete))
-            ;; Every marked side is deleted; the unmarked right d.txt survives.
-            (should-not (file-exists-p (expand-file-name "a.txt" left)))
-            (should-not (file-exists-p (expand-file-name "a.txt" right)))
-            (should-not (file-exists-p (expand-file-name "b.txt" left)))
-            (should-not (file-exists-p (expand-file-name "sub/c.txt" left)))
-            (should (file-exists-p (expand-file-name "d.txt" right)))
-            ;; Marks cleared after the operation.
-            (should (= 0 (hash-table-count emeld--marked-paths)))))
+                        emeld--marked-paths (make-hash-table :test #'equal)
+                        emeld--flagged-paths (make-hash-table :test #'equal)
+                        emeld--op-log nil)
+            (let ((node (emeld-node-create :name "v.txt"
+                                           :left-path path)))
+              (insert (propertize "v" 'emeld-node node))
+              (goto-char (point-min))
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+                        ((symbol-function 'emeld-refresh)
+                         (lambda (&rest _) nil)))
+                (emeld-delete))
+              (should-not (file-exists-p path))
+              (should (= 1 (length emeld--op-log)))
+              (let ((op (car emeld--op-log)))
+                (should (eq 'delete (plist-get op :type)))
+                (should (equal path (plist-get op :path)))
+                (should (stringp (plist-get op :trash)))
+                (should (file-exists-p (plist-get op :trash)))
+                (should (plist-get op :time))
+                (should (eq nil (plist-get op :is-dir)))))))
       (delete-directory left t)
-      (delete-directory right t))))
+      (delete-directory right t)
+      (delete-directory tmp t))))
+
+(ert-deftest emeld-delete-flagged-undo-restores ()
+  "Undoing a flagged delete restores the file from trash and refreshes."
+  (let* ((base (make-temp-file "emeld-flag-undo" t))
+         (left (expand-file-name "left/" base))
+         (right (expand-file-name "right/" base))
+         (trash-directory (expand-file-name "TRASH" base))
+         (path (expand-file-name "v.txt" left)))
+    (unwind-protect
+        (progn
+          (make-directory left t)
+          (make-directory right t)
+          (with-temp-file path (insert "data"))
+          (with-temp-buffer
+            (setq-local emeld--status-phase 'done
+                        emeld--left-root left
+                        emeld--right-root right
+                        emeld--column-width 40
+                        emeld--marked-paths (make-hash-table :test 'equal)
+                        emeld--flagged-paths (make-hash-table :test 'equal)
+                        emeld--hidden-paths nil
+                        emeld-show-file-meta nil
+                        emeld-show-same nil
+                        emeld-show-files t
+                        emeld-show-added t
+                        emeld-show-different t
+                        emeld--git-mode nil)
+            (let* ((root (emeld-node-create
+                          :name "root" :is-dir t :expanded t
+                          :left-path left :right-path right))
+                   (v (emeld-node-create
+                       :name "v.txt" :parent root :diff-status 'left-only
+                       :left-path path)))
+              (setf (emeld-node-children root) (list v)
+                    emeld--root-node root)
+              (emeld--render)
+              (emeld--set-flag "v.txt" 'left t)
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (emeld-delete))
+              (should-not (file-exists-p path))
+              (let ((refreshed 0))
+                (cl-letf (((symbol-function 'emeld-refresh)
+                           (lambda (&rest _) (cl-incf refreshed))))
+                  (emeld-undo-last-op))
+                (should (= 1 refreshed)))
+              (should (file-exists-p path))
+              (should (equal "data"
+                             (with-temp-buffer
+                               (insert-file-contents path)
+                               (buffer-string))))
+              (should (null emeld--op-log)))))
+      (delete-directory base t))))
+
+(ert-deftest emeld-delete-busy-guards ()
+  "Delete, delete-at-point and copy refuse while a copy is in progress."
+  (with-temp-buffer
+    (setq-local emeld--git-mode nil
+                emeld--column-width 40
+                emeld--marked-paths (make-hash-table :test 'equal)
+                emeld--flagged-paths (make-hash-table :test 'equal))
+    (cl-letf (((symbol-function 'emeld--copy-busy-p) (lambda () t)))
+      (dolist (fn '(emeld-delete emeld-delete-at-point emeld-copy))
+        (should (equal "A copy is already in progress"
+                       (condition-case err
+                           (progn (funcall fn) nil)
+                         (user-error (error-message-string err)))))))))
+
+(ert-deftest emeld-swap-panes-rotates-mark-and-flag-sides ()
+  "Swapping panes rotates mark and flag side symbols in both hash tables."
+  (with-temp-buffer
+    (setq-local emeld--git-mode nil
+                emeld--left-root "/L/"
+                emeld--right-root "/R/"
+                emeld--marked-paths (make-hash-table :test 'equal)
+                emeld--flagged-paths (make-hash-table :test 'equal))
+    (let ((root (emeld-node-create :name "root" :name-right "rootR"
+                                   :is-dir t :expanded t
+                                   :left-path "/L/" :right-path "/R/"
+                                   :diff-status 'different)))
+      (setf emeld--root-node root)
+      (emeld--set-mark "l" 'left t)
+      (emeld--set-mark "r" 'right t)
+      (emeld--set-mark "both" 'left t)
+      (emeld--set-mark "both" 'right t)
+      (emeld--set-flag "l" 'left t)
+      (emeld--set-flag "r" 'right t)
+      (emeld--set-flag "both" 'left t)
+      (emeld--set-flag "both" 'right t)
+      (cl-letf (((symbol-function 'emeld--render) (lambda () nil)))
+        (emeld-swap-panes))
+      (should (equal "/R/" emeld--left-root))
+      (should (equal "/L/" emeld--right-root))
+      (should (equal "/R/" (emeld-node-left-path root)))
+      (should (equal "/L/" (emeld-node-right-path root)))
+      (should (emeld--marked-side-p "l" 'right))
+      (should-not (emeld--marked-side-p "l" 'left))
+      (should (emeld--marked-side-p "r" 'left))
+      (should-not (emeld--marked-side-p "r" 'right))
+      (should (emeld--marked-side-p "both" 'left))
+      (should (emeld--marked-side-p "both" 'right))
+      (should (emeld--flagged-side-p "l" 'right))
+      (should-not (emeld--flagged-side-p "l" 'left))
+      (should (emeld--flagged-side-p "r" 'left))
+      (should-not (emeld--flagged-side-p "r" 'right))
+      (should (emeld--flagged-side-p "both" 'left))
+      (should (emeld--flagged-side-p "both" 'right))
+      (should (= 3 (hash-table-count emeld--marked-paths)))
+      (should (= 3 (hash-table-count emeld--flagged-paths))))))
+
+(ert-deftest emeld-flag-keymap-bindings ()
+  "Deletion-flag commands are bound and existing bindings are unchanged."
+  (should (eq (lookup-key emeld-mode-map (kbd "d")) #'emeld-flag-delete))
+  (should (eq (lookup-key emeld-mode-map (kbd "C-d")) #'emeld-dispatch-compare))
+  (should (eq (lookup-key emeld-mode-map (kbd "DEL")) #'emeld-unmark-backward))
+  (should (eq (lookup-key emeld-mode-map (kbd "* t")) #'emeld-toggle-marks))
+  (should (eq (lookup-key emeld-mode-map (kbd "* o")) #'emeld-flag-orphans))
+  (should (eq (lookup-key emeld-mode-map (kbd "% m")) #'emeld-mark-regexp))
+  (should (eq (lookup-key emeld-mode-map (kbd "x")) #'emeld-delete))
+  (should (eq (lookup-key emeld-mode-map (kbd "D")) #'emeld-delete-at-point))
+  (should (eq (lookup-key emeld-mode-map (kbd "m")) #'emeld-mark))
+  (should (eq (lookup-key emeld-mode-map (kbd "u")) #'emeld-unmark))
+  (should (eq (lookup-key emeld-mode-map (kbd "U")) #'emeld-unmark-all))
+  (should (eq (lookup-key emeld-mode-map (kbd "t")) #'emeld-toggle-tree-lines)))
 
 ;;;; ─── Git revision comparison ──────────────────────────────────────
 

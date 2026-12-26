@@ -1,9 +1,24 @@
 #+TITLE: Changelog for Emeld
 
-* [Unreleased]
+* [0.50.0] - 2026-12-26
 
 ** Added
 - Session-hidden node visibility toggle: ~H~ (~emeld-toggle-show-hidden~, also View → Show hidden) shows nodes hidden this session by ~C-k~ (~emeld-hide-at-point~) again, each marked with a warning-faced ~H~ marker (~emeld-hidden-marker~) on both sides, including hidden directories.  ~C-k~ on a shown hidden node now unhides it individually, so a mistaken hide can be recovered without clearing the rest; press ~H~ again to hide the remaining hidden nodes.  The header shows ~[show-hidden: N]~ while the toggle is on (otherwise the warning ~(!) N hidden~ note), and ~C-c C-r~ (~emeld-reset-view~) resets the toggle along with the hidden list.
+- Session deletion flags (~D~), orthogonal to the existing copy-oriented marks: ~d~ (~emeld-flag-delete~) flags the side at point in the mark cell (never an empty side — it snaps to the side holding the file; the root row is refused), ~* o~ (~emeld-flag-orphans~) flags every one-sided file on its existing side, and ~u~/~DEL~/~U~ unflag it.  Flags are buffer-local and session-only like marks (they survive rescans and are never written to ~.dir-locals.el~), render as a warning-faced ~D~ that takes priority over ~*~ in the mark cell, and never alter marks.
+- New marking commands: ~emeld-toggle-marks~ (~* t~) toggles marks for every file present on the current side; ~emeld-mark-regexp~ (~% m~) marks matching files on the current side, reusing the same regexp/glob matcher as ~emeld-narrow~ (~emeld--match-pattern-p~), auto-detects glob-looking patterns, and lets a prefix argument force glob mode; ~emeld-unmark-backward~ (~DEL~) clears the mark or flag at point and moves up.  ~emeld-unmark~ (~u~) now clears a deletion flag as well as a mark, and ~emeld-unmark-all~ (~U~) clears both marks and flags.
+
+** Changed
+- ~x~ (~emeld-delete~) now deletes every flagged side only.  *BREAKING:* it previously deleted marked sides and cleared the marks; marks are now ignored by ~x~ and survive it, while flags are cleared after the delete.  Deleting updates only affected nodes in place (directories via ~emeld--rescan-directory-node~), logs each trashed file to ~emeld--op-log~, and falls back to deleting the node at point when nothing is flagged.
+- ~d~ is rebound from the Compare sub-menu to ~emeld-flag-delete~; the Compare sub-menu moved to ~C-d~.  New key bindings: ~DEL~ (~emeld-unmark-backward~), ~* t~ (~emeld-toggle-marks~), ~* o~ (~emeld-flag-orphans~), ~% m~ (~emeld-mark-regexp~).  The Mark transient gained the new flag/mark actions and the Sync transient's ~x~ entry now reads "delete flagged sides (or at point)".  Flagging for deletion is unavailable in git mode.
+
+** Fixed
+- ~emeld-delete~, ~emeld-delete-at-point~ (~D~) and ~emeld-copy~ (~C~) now refuse to run while a copy is in progress ("A copy is already in progress").
+- The no-flags point-delete fallback in ~emeld-delete~ now logs its trash location to ~emeld--op-log~ like ~emeld-delete-at-point~, so it can be undone.
+- One-sided ancestor statuses (~left-only~ / ~right-only~) are preserved after surgical node reclassification (~emeld--reclassify-copied-node~ now refreshes ancestors through ~emeld--refresh-ancestor-statuses~), so deleting the last file in a one-sided directory no longer turns that directory into ~same~ and hides it.
+- Alignment no longer eats a filename starting with ~D~ or ~*~: mark-cell glyph skipping in ~emeld--move-to-node-name~ is gated on the ~emeld-mark-cell~ text property instead of matching characters in the name.
+- ~emeld-swap-panes~ (~W~) now also rotates the ~left~/~right~ sides in ~emeld--marked-paths~ and ~emeld--flagged-paths~ so marks and flags keep following the same physical files; ~emeld--set-mark~ and ~emeld--set-flag~ lazily create their hash tables on first use.
+- ~.gitignore~ now ignores compiled output with ~*.elc~ instead of only the literal filename ~.elc~.
+- Flagging the comparison root row with ~d~ now signals "Cannot flag the root node" instead of flagging the root path.
 
 * [0.49.0] - 2026-12-07
 
@@ -89,9 +104,9 @@
 - ~emeld-dired-left~ (~A~) and ~emeld-dired-right~ (~B~): quick jump to dired for the left/right side of the node at point — a directory opens dired in it, a file opens dired on its parent with point on the file, and with no node (or no path on that side) the side's comparison root is used.  In git mode the repo-relative path is resolved against the repo's working tree.
 ** Changed
 - ~emeld-copy~ (~C~) is now a two-way sync: "make the other side match the side you marked".  A node marked on the side that has the file is copied across (as before); a node marked on its empty, struck-through side is *deleted* from the other side (to trash) — so a one-sided (orphan) file can be resolved either by copying it over or removing it, without switching to ~emeld-delete~.  Deletions run first and synchronously; the confirmation prompt reports the copy and delete counts separately.  To make the empty side markable, marking a one-sided file now targets the side point is in when its strikethrough is shown (~emeld-show-strikethrough~, the default); with strikethrough off it still snaps to the file side.
-- The bulk sync marks ~* c~ (~emeld-mark-to-copy~) and ~* a~ / ~M~ (~emeld-mark-all~) now also include right-only files (marked on the empty left side), so ~C~ performs a full left→right mirror — modified overwritten, left-only created, right-only deleted — rather than copies only.
+- The bulk sync marks ~* c~ (~emeld-mark-to-copy~) and ~* a~ / ~M~ now also include right-only files (marked on the empty left side), so ~C~ performs a full left→right mirror — modified overwritten, left-only created, right-only deleted — rather than copies only.
 - ~emeld-copy~ no longer rescans the whole comparison on completion.  Only the touched nodes are re-classified in place (a copy makes a node identical, a deletion drops it) and their ancestors recomputed, then the tree is re-rendered once — so the synced section updates without the whole tree flashing.  Falls back to a full rescan only if a node cannot be located in the tree.
-- The Modified-files filter toggle moved from ~M-d~ to ~M~, so the three primary filters now sit on the symmetric ~S~ / ~N~ / ~M~ (Same / New / Modified).  ~emeld-mark-all~ (all changed files), previously on ~M~, moves to ~* a~, joining the ~*~ mark-by-status family (~* m~ / ~* l~ / ~* c~ / ~* a~).
+- The Modified-files filter toggle moved from ~M-d~ to ~M~, so the three primary filters now sit on the symmetric ~S~ / ~N~ / ~M~ (Same / New / Modified).  The all-changed-files mark command, previously on ~M~, moves to ~* a~, joining the ~*~ mark-by-status family (~* m~ / ~* l~ / ~* c~ / ~* a~).
 - "Expand only paths to changes" (~emeld-expand-changes~) moved from ~\\~ to ~/~.
 - The File transient (~?~ → ~f~) is split into four side-by-side columns — Open, Dired, Diff, Sync — instead of one long list (keys unchanged).
 - The header-line filter legend now renders the first letter of each primary filter in bold (~*S*ame~ / ~*N*ew~ / ~*M*odified~) as a hint to the key that toggles it.
@@ -133,7 +148,7 @@
 * [0.42.0] - 2026-05-28
 ** Added
 - ~emeld-git-diff~: compare two git revisions side-by-side as the same hierarchical tree of added, deleted and modified files.  Pick any two revisions (commits, branches, tags) or compare a revision against the working tree or the index/staged content — interactively it defaults to ~HEAD~ vs the working tree.  The scan runs ~git diff --name-status~ asynchronously and reuses the existing tree builder and renderer; the header line shows ~[git OLD→NEW]~ and the revision labels.
-- In git mode, file content comes from git rather than disk: ~RET~/~f~ shows a file at its revision (via ~git show~, with the working-tree side opening the on-disk file), ~e~ Ediffs the two revisions of a file, and ~=~/~SPC~ / ~d~ / ~D~ show a ~git diff~.  Renames surface as a deleted old path plus an added new path.  Toggling ~Same~ (~S~) merges identical files by enumerating the left revision with ~git ls-tree~.  Header ~RET~ re-selects a revision and ~W~ swaps the two revisions and re-scans.
+- In git mode, file content comes from git rather than disk: ~RET~/~f~ shows a file at its revision (via ~git show~, with the working-tree side opening the on-disk file), ~e~ Ediffs the two revisions of a file, and ~=~/~SPC~ / ~h d~ show a ~git diff~.  Renames surface as a deleted old path plus an added new path.  Toggling ~Same~ (~S~) merges identical files by enumerating the left revision with ~git ls-tree~.  Header ~RET~ re-selects a revision and ~W~ swaps the two revisions and re-scans.
 - A foldable commit-context block between the revision header and the tree, laid out in two columns aligned to the panes: the left (old) commit under the left header and the right (new) commit under the right.  Folded shows each commit's abbreviated SHA and subject; ~c~ (or ~RET~ on the block) unfolds the author, date+time and full commit message.  Folded by default; the choice persists across rescans within the buffer.
 - ~emeld-git-step-history~ (~H~ in the transient): step through history one commit at a time.  Starting from a revision (default ~HEAD~), the buffer shows what each commit changed (its first parent vs the commit); ~,~ moves to the older commit and ~.~ back toward the start (newer).  The root commit is compared against the empty tree (shown as ~∅ (root)~), and the header line shows ~[hist i/N]~.  Walks the first-parent chain up to ~emeld-git-history-limit~ commits.  ~,~/~.~ in any git comparison start a walk anchored at the current commit.
 - ~emeld-git-diff~ is reachable from the transient menu (~?~) under "Compare" (~G~) and is autoloaded, so it works as an entry point before any comparison is open.
@@ -150,8 +165,8 @@
 * [0.40.0] - 2026-05-28
 ** Added
 - ~emeld-ediff~ (~e~): Ediff the file at point (left vs right) directly, separate from the ~RET~ action.
-- ~emeld-diff-root~ (~D~) and ~emeld-diff-dir~ (~d~): show a recursive unified ~diff~ of the whole comparison root, or of the directory at point, in a ~*Diff*~ buffer — honoring the active filter groups and ~.gitignore~ via ~--exclude~.  Switches are shell-quoted so glob excludes (~--exclude=*.foo~) survive shells like fish that error on unmatched wildcards.
-- ~emeld-mark-all~ (~M~): mark all changed files (modified + left-only) — the left→right sync set — in a single key.
+- ~emeld-diff-root~ (~D~) and ~emeld-diff-dir~ (now ~h d~): show a recursive unified ~diff~ of the whole comparison root, or of the directory at point, in a ~*Diff*~ buffer — honoring the active filter groups and ~.gitignore~ via ~--exclude~.  Switches are shell-quoted so glob excludes (~--exclude=*.foo~) survive shells like fish that error on unmatched wildcards.
+- Mark all changed files (~M~): mark all changed files (modified + left-only) — the left→right sync set — in a single key.
 - rsync copy backend: ~emeld-copy-method~ (~auto~/~rsync~/~builtin~, default ~auto~), ~emeld-rsync-command~ and ~emeld-rsync-options~.  rsync only transfers the changed parts of a file and recurses efficiently; copies run asynchronously (one node at a time) so Emacs stays responsive, with progress and a final tally in the echo area.
 - Exact-mirror copying: ~emeld-copy-mirror~ and ~emeld-toggle-mirror~ (~R~).  When on, rsync directory copies use ~--delete~ so the destination exactly matches the source ("copy left→right" becomes a true mirror rather than a merge); the header-line shows ~[Mirror]~ while enabled.
 ** Changed
@@ -159,7 +174,7 @@
 - ~e~ now runs Ediff and ~=~ runs the soft-diff preview (previously both ran the combined ~RET~ action).
 - ~r~ (~emeld-redraw~) now also resets the layout — indentation (~emeld-indent-offset~), pane split (~emeld-column-ratio~) and the compact-tree flag (~emeld-compact-tree~) — to their defaults before redrawing.
 - ~g~ is now ~emeld-rescan~: plain ~g~ rescans the whole comparison; ~C-u g~ rescans only the directory at point (formerly the dedicated ~R~ key).
-- Keybinding moves: ~D~ diff root, ~d~ diff dir at point, ~x~ delete (was ~D~), ~M~ mark-all changed, ~M-d~ toggle modified visibility, ~z~ toggle compact indentation, ~R~ toggle mirror copy.  ~c~ is now unbound.
+- Keybinding moves: ~D~ diff root, ~d~ diff dir at point (now ~h d~), ~x~ delete (was ~D~), ~M~ mark-all changed, ~M-d~ toggle modified visibility, ~z~ toggle compact indentation, ~R~ toggle mirror copy.  ~c~ is now unbound.
 
 * [0.39.0] - 2026-05-27
 ** Changed

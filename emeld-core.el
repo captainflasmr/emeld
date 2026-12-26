@@ -562,6 +562,11 @@ Counts rendered non-directory nodes whose status is `different',
   "Hash table of marked nodes (Dired-style marking).
 Keys are relative paths; each value is a list of marked sides — a subset
 of (left right).  A node can be marked on either side independently.")
+(defvar-local emeld--flagged-paths nil
+  "Hash table of nodes flagged for deletion (Dired-style deferred delete).
+Keys are relative paths; each value is a list of flagged sides — a subset
+of (left right).  A node can be flagged on either side independently;
+`emeld-delete' deletes every flagged side.")
 (defvar-local emeld--hidden-paths nil
   "Relative paths temporarily hidden this session by `emeld-hide-at-point'.
 The renderer skips these nodes (and their subtrees) unless
@@ -2377,17 +2382,24 @@ unhide everything hidden this session (`emeld-unhide-all')."
                      (substitute-command-keys
                       "\\[universal-argument] \\[emeld-hide-at-point]"))))))))
 
+(defun emeld--match-pattern-p (pattern glob-p relpath)
+  "Non-nil when RELPATH matches PATTERN.
+With GLOB-P non-nil PATTERN is a shell-style glob following the
+filter-group rules — a glob containing a slash matches the relative path,
+otherwise the filename — while regexps match the relative path."
+  (if glob-p
+      (let ((rx (emeld--glob-to-regexp pattern)))
+        (string-match-p rx (if (string-match-p "/" pattern)
+                               relpath
+                             (file-name-nondirectory relpath))))
+    (string-match-p pattern relpath)))
+
 (defun emeld--narrow-match-p (relpath)
   "Non-nil when RELPATH matches the active narrow pattern.
 Globs follow the filter-group rules — a glob containing a slash matches
 the relative path, otherwise the filename — while regexps match the
 relative path."
-  (if emeld--narrow-glob-p
-      (let ((rx (emeld--glob-to-regexp emeld--narrow-pattern)))
-        (string-match-p rx (if (string-match-p "/" emeld--narrow-pattern)
-                               relpath
-                             (file-name-nondirectory relpath))))
-    (string-match-p emeld--narrow-pattern relpath)))
+  (emeld--match-pattern-p emeld--narrow-pattern emeld--narrow-glob-p relpath))
 
 (defun emeld--narrow-update ()
   "Recompute `emeld--narrow-kept' for the current tree and narrow pattern.
@@ -2520,6 +2532,7 @@ recursive compare would block on deep I/O."
                      when (emeld--group-active-default g)
                      collect (car g)))
       (setq emeld--marked-paths (make-hash-table :test 'equal))
+      (setq emeld--flagged-paths (make-hash-table :test 'equal))
       (setq emeld--left-root left-root)
       (setq emeld--right-root right-root)
       (setq emeld--root-node (emeld-node-create
@@ -2851,6 +2864,11 @@ Mimics Meld's display of missing files."
   "Face for the marker on session-hidden nodes shown by `emeld-show-hidden'."
   :group 'emeld)
 
+(defface emeld-flag-face
+  '((t :inherit warning :weight bold))
+  "Face for the deletion flag glyph on flagged nodes."
+  :group 'emeld)
+
 (defvar emeld-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "TAB") #'emeld-cycle-subtree)
@@ -2879,17 +2897,22 @@ Mimics Meld's display of missing files."
     (define-key map (kbd "w")   #'emeld-copy-path-at-point)
     (define-key map (kbd "x")   #'emeld-delete)
     (define-key map (kbd "D")   #'emeld-delete-at-point)
-    (define-key map (kbd "d")   #'emeld-dispatch-compare)
+    (define-key map (kbd "d")   #'emeld-flag-delete)
+    (define-key map (kbd "C-d") #'emeld-dispatch-compare)
     (define-key map (kbd "c")   #'emeld-git-toggle-commit-message)
     (define-key map (kbd ",")   #'emeld-git-history-older)
     (define-key map (kbd ".")   #'emeld-git-history-newer)
     (define-key map (kbd "SPC") #'emeld-inline-expand)
     (define-key map (kbd "m")   #'emeld-mark)
     (define-key map (kbd "u")   #'emeld-unmark)
+    (define-key map (kbd "DEL") #'emeld-unmark-backward)
     (define-key map (kbd "U")   #'emeld-unmark-all)
     (define-key map (kbd "* m") #'emeld-mark-modified)
     (define-key map (kbd "* l") #'emeld-mark-left-only)
     (define-key map (kbd "* c") #'emeld-mark-to-copy)
+    (define-key map (kbd "* t") #'emeld-toggle-marks)
+    (define-key map (kbd "* o") #'emeld-flag-orphans)
+    (define-key map (kbd "% m") #'emeld-mark-regexp)
     (define-key map (kbd "S")   #'emeld-toggle-show-same)
     (define-key map (kbd "M")   #'emeld-toggle-show-different)
     (define-key map (kbd "N")   #'emeld-toggle-show-added)
@@ -2973,6 +2996,11 @@ way they step over the fold indicator, landing on the name itself."
              (not (string-empty-p marker))
              (looking-at-p (regexp-quote marker))))))
 
+(defun emeld--at-mark-cell-glyph-p ()
+  "Non-nil when point is on a rendered mark or flag glyph cell."
+  (and (get-text-property (point) 'emeld-mark-cell)
+       (memq (char-after) '(?* ?D))))
+
 (defun emeld--move-to-node-name (on-right)
   "Move point to the node name on the current side (ON-RIGHT if non-nil).
 If the current side is empty but the other has a file, snap to it."
@@ -2982,18 +3010,23 @@ If the current side is empty but the other has a file, snap to it."
         (move-to-column width)
       (beginning-of-line))
     
-    ;; Skip mark char, prefixes, icons, status marker and spaces
+    ;; Skip mark/flag cell, prefixes, icons, status marker and spaces.
+    ;; A mark glyph (`*' or `D') is skipped only inside a rendered mark cell,
+    ;; never when a filename itself starts with that character.
     (let ((start-on-side (point)))
       (while (and (not (eolp))
                   (< (point) limit)
-                  (or (looking-at "[]* └├│─[+-]")
+                  (or (looking-at "[] └├│─[+-]")
+                      (emeld--at-mark-cell-glyph-p)
                       (emeld--at-status-marker-p)))
         (forward-char 1))
 
       ;; If we reached the limit on the left side, back up slightly to stay on the left
       (when (and (not on-right) (>= (current-column) width))
         (goto-char start-on-side)
-        (skip-chars-forward "* └├│─")))
+        (when (emeld--at-mark-cell-glyph-p)
+          (forward-char 1))
+        (skip-chars-forward " └├│─")))
     
     ;; Smart snapping: only if this side is truly empty and the other side has
     ;; a file.  Skipped when `emeld-show-strikethrough' is on, since the empty
@@ -3010,7 +3043,8 @@ If the current side is empty but the other has a file, snap to it."
             (let ((new-limit (if on-right (+ (line-beginning-position) width) (line-end-position))))
               (while (and (not (eolp))
                           (< (point) new-limit)
-                          (or (looking-at "[]* └├│─[+-]")
+                          (or (looking-at "[] └├│─[+-]")
+                              (emeld--at-mark-cell-glyph-p)
                               (emeld--at-status-marker-p)))
                 (forward-char 1)))))))))
 
@@ -3556,9 +3590,10 @@ expansion — unscanned directories from a depth-limited scan stay folded
 — collapses the git commit-message block, and resets the layout metrics
 like `emeld-redraw'.  Point is preserved when its node is still visible.
 
-Marks, status toggles, content filters and the comparison itself are left
-alone.  Use \\[emeld-unmark-all] to clear marks, \\[emeld-widen] to only
-remove narrowing, or \\[emeld-rescan] for a fresh scan."
+Marks, deletion flags, status toggles, content filters and the comparison
+itself are left alone.  Use \\[emeld-unmark-all] to clear marks and flags,
+\\[emeld-widen] to only remove narrowing, or \\[emeld-rescan] for a fresh
+scan."
   (interactive)
   (unless emeld--root-node
     (user-error "No comparison loaded"))
@@ -4862,33 +4897,77 @@ a `*Diff*' buffer."
 Drops the entry entirely when no sides remain marked."
   (let ((sides (if on (cl-adjoin side (emeld--marked-sides rel))
                  (delq side (copy-sequence (emeld--marked-sides rel))))))
-    (if sides
-        (puthash rel sides emeld--marked-paths)
-      (remhash rel emeld--marked-paths))))
+    (cond
+     ((not sides)
+      (when emeld--marked-paths
+        (remhash rel emeld--marked-paths)))
+     (t
+      (or emeld--marked-paths
+          (setq emeld--marked-paths (make-hash-table :test 'equal)))
+      (puthash rel sides emeld--marked-paths)))))
 
-(defun emeld--update-line-mark (node side marked)
-  "Rewrite NODE's SIDE mark glyph on the current line in place.
-SIDE is `left' or `right'; MARKED non-nil shows `*', nil clears it.  Locates
-the cell by its `emeld-mark-cell' text property (set in `emeld--render-nodes'),
-so it is robust to column width and wide-character padding.  Lets a single
-mark/unmark avoid a full `emeld--render' of the whole tree."
-  (save-excursion
-    (beginning-of-line)
-    (let ((end (line-end-position)) (pos nil))
-      (while (and (not pos) (< (point) end))
-        (if (eq (get-text-property (point) 'emeld-mark-cell) side)
-            (setq pos (point))
-          (goto-char (or (next-single-property-change (point) 'emeld-mark-cell nil end)
-                         end))))
-      (when pos
-        (let ((inhibit-read-only t))
-          (delete-region pos (1+ pos))
-          (goto-char pos)
-          (insert (propertize (if marked "*" " ")
-                              'face (and marked 'font-lock-keyword-face)
-                              'emeld-mark-cell side
-                              'emeld-node node
-                              'mouse-face 'highlight)))))))
+(defun emeld--flagged-sides (rel)
+  "Return the list of flagged sides (subset of (left right)) for REL."
+  (and emeld--flagged-paths (gethash rel emeld--flagged-paths)))
+
+(defun emeld--flagged-side-p (rel side)
+  "Return non-nil if REL is flagged on SIDE (`left' or `right')."
+  (and emeld--flagged-paths
+       (memq side (gethash rel emeld--flagged-paths))))
+
+(defun emeld--set-flag (rel side on)
+  "Flag (ON non-nil) or unflag REL on SIDE in `emeld--flagged-paths'.
+Drops the entry entirely when no sides remain flagged."
+  (let ((sides (if on (cl-adjoin side (emeld--flagged-sides rel))
+                 (delq side (copy-sequence (emeld--flagged-sides rel))))))
+    (cond
+     ((not sides)
+      (when emeld--flagged-paths
+        (remhash rel emeld--flagged-paths)))
+     (t
+      (or emeld--flagged-paths
+          (setq emeld--flagged-paths (make-hash-table :test 'equal)))
+      (puthash rel sides emeld--flagged-paths)))))
+
+(defun emeld--update-line-mark (node side)
+  "Rewrite NODE's SIDE mark/flag glyph on the current line in place.
+SIDE is `left' or `right'.  The glyph and face reflect the current state:
+a deletion flag (`D', `emeld-flag-face') takes priority over a copy mark
+(`*', `font-lock-keyword-face'), else a blank.  Locates the cell by its
+`emeld-mark-cell' text property (set in `emeld--render-nodes'), so it is
+robust to column width and wide-character padding, and preserves the rest
+of the row's text properties.  Lets a single mark/unmark/flag avoid a full
+`emeld--render' of the whole tree."
+  (let* ((rel (emeld--node-relpath node))
+         (flagged (emeld--flagged-side-p rel side))
+         (marked (emeld--marked-side-p rel side))
+         (glyph (cond (flagged "D")
+                      (marked "*")
+                      (t " ")))
+         (face (cond (flagged 'emeld-flag-face)
+                     (marked 'font-lock-keyword-face)
+                     (t nil))))
+    (save-excursion
+      (beginning-of-line)
+      (let ((end (line-end-position)) (pos nil))
+        (while (and (not pos) (< (point) end))
+          (if (eq (get-text-property (point) 'emeld-mark-cell) side)
+              (setq pos (point))
+            (goto-char (or (next-single-property-change
+                            (point) 'emeld-mark-cell nil end)
+                           end))))
+        (when pos
+          (let ((props (copy-sequence (text-properties-at pos)))
+                (inhibit-read-only t))
+            (setq props (plist-put props 'face face))
+            (setq props (plist-put props 'emeld-mark-cell side))
+            (unless (plist-member props 'emeld-node)
+              (setq props (plist-put props 'emeld-node node)))
+            (unless (plist-member props 'mouse-face)
+              (setq props (plist-put props 'mouse-face 'highlight)))
+            (delete-region pos (1+ pos))
+            (goto-char pos)
+            (insert (apply #'propertize glyph props))))))))
 
 (defun emeld--node-side-at-point ()
   "Return (NODE . SIDE) for the file at point, SIDE being `left' or `right'.
@@ -4924,28 +5003,184 @@ the next node, staying on the same side where possible."
          (side (cdr ns)))
     (emeld--set-mark (emeld--node-relpath (car ns)) side t)
     ;; Update just this line's glyph rather than re-rendering the whole tree.
-    (emeld--update-line-mark (car ns) side t)
+    (emeld--update-line-mark (car ns) side)
+    (forward-line 1)
+    (emeld--move-to-node-name (eq side 'right))))
+
+(defun emeld-flag-delete ()
+  "Flag the file at point on the current side for deletion this session.
+The side is determined by which column point is in; an empty side is never
+flagged — the side that has the file is used instead.  Unflag with
+\\[emeld-unmark]; delete every flagged side with \\[emeld-delete].  Point
+then advances to the next node, staying on the same side where possible."
+  (interactive)
+  (when emeld--git-mode
+    (user-error "Flagging for deletion is not available when comparing git revisions"))
+  (let* ((ns (emeld--node-side-at-point))
+         (node (car ns))
+         (side (cdr ns))
+         (path (if (eq side 'left)
+                   (emeld-node-left-path node)
+                 (emeld-node-right-path node))))
+    (when (eq node emeld--root-node)
+      (user-error "Cannot flag the root node"))
+    ;; Never flag an empty side: flip to the side that has the file.
+    (unless path
+      (let ((other (if (eq side 'left) 'right 'left)))
+        (if (if (eq other 'left)
+                (emeld-node-left-path node)
+              (emeld-node-right-path node))
+            (setq side other)
+          (user-error "No file at point"))))
+    (emeld--set-flag (emeld--node-relpath node) side t)
+    ;; Update just this line's glyph rather than re-rendering the whole tree.
+    (emeld--update-line-mark node side)
     (forward-line 1)
     (emeld--move-to-node-name (eq side 'right))))
 
 (defun emeld-unmark ()
-  "Unmark the file at point on the current side.
-Point then advances to the next node, staying on the same side where possible."
+  "Unmark or unflag the file at point on the current side.
+Removes the mark or deletion flag from the current side.  Point then
+advances to the next node, staying on the same side where possible."
   (interactive)
   (let* ((ns (emeld--node-side-at-point))
-         (side (cdr ns)))
-    (emeld--set-mark (emeld--node-relpath (car ns)) side nil)
+         (node (car ns))
+         (side (cdr ns))
+         (rel (emeld--node-relpath node)))
+    (when (emeld--flagged-side-p rel side)
+      (emeld--set-flag rel side nil))
+    (when (emeld--marked-side-p rel side)
+      (emeld--set-mark rel side nil))
     ;; Update just this line's glyph rather than re-rendering the whole tree.
-    (emeld--update-line-mark (car ns) side nil)
+    (emeld--update-line-mark node side)
     (forward-line 1)
     (emeld--move-to-node-name (eq side 'right))))
 
-(defun emeld-unmark-all ()
-  "Unmark all nodes."
+(defun emeld-unmark-backward ()
+  "Unmark or unflag the file at point on the current side, then move up.
+Dired-style backward unmark: clears the mark or deletion flag on the side
+point is in, moves to the previous line and aligns to the same side.  On a
+line with no node it simply moves up."
   (interactive)
-  (clrhash emeld--marked-paths)
+  (let* ((on-right (>= (current-column) emeld--column-width))
+         (node (get-text-property (point) 'emeld-node)))
+    (when node
+      (let* ((ns (emeld--node-side-at-point))
+             (side (cdr ns))
+             (rel (emeld--node-relpath (car ns))))
+        (when (emeld--flagged-side-p rel side)
+          (emeld--set-flag rel side nil))
+        (when (emeld--marked-side-p rel side)
+          (emeld--set-mark rel side nil))
+        (emeld--update-line-mark (car ns) side)
+        (setq on-right (eq side 'right))))
+    (forward-line -1)
+    (emeld--move-to-node-name on-right)))
+
+(defun emeld-unmark-all ()
+  "Unmark all nodes and clear all deletion flags."
+  (interactive)
+  (when emeld--marked-paths
+    (clrhash emeld--marked-paths))
+  (when emeld--flagged-paths
+    (clrhash emeld--flagged-paths))
   (emeld--render)
-  (message "Marks cleared"))
+  (message "Marks and flags cleared"))
+
+(defun emeld-toggle-marks ()
+  "Toggle marks on every file that exists on the current side.
+The side is determined by which column point is in.  Files without a file
+on that side are skipped; deletion flags are left alone."
+  (interactive)
+  (unless emeld--root-node
+    (user-error "No comparison loaded"))
+  (let ((side (if (< (current-column) emeld--column-width) 'left 'right))
+        (count 0))
+    (cl-labels ((walk (nodes)
+                  (dolist (node nodes)
+                    (if (emeld-node-is-dir node)
+                        (walk (emeld-node-children node))
+                      (when (if (eq side 'left)
+                                (emeld-node-left-path node)
+                              (emeld-node-right-path node))
+                        (let ((rel (emeld--node-relpath node)))
+                          (emeld--set-mark rel side
+                                           (not (emeld--marked-side-p rel side)))
+                          (cl-incf count)))))))
+      (walk (emeld-node-children emeld--root-node)))
+    (emeld--render)
+    (message "Toggled marks on %s side (%d file%s)"
+             side count (if (= count 1) "" "s"))))
+
+(defun emeld--glob-looking-p (pattern)
+  "Non-nil when PATTERN looks like a shell-style glob rather than a regexp."
+  (and (cl-some (lambda (ch) (memq ch '(?* ?? ?\[))) pattern)
+       (not (cl-some (lambda (ch) (memq ch '(?\\ ?^ ?$))) pattern))
+       (not (string-match-p "\\.[*+?]" pattern))))
+
+(defun emeld-mark-regexp (pattern &optional glob)
+  "Mark files matching PATTERN on the current side.
+The side is determined by which column point is in; only file nodes that
+have a file on that side are marked.  Matching follows `emeld-narrow':
+PATTERN is a regexp matched against each relative path, or with GLOB
+non-nil (prefix argument) a shell-style glob following the filter-group
+rules — a glob containing a slash matches the relative path, otherwise
+the filename.  A pattern written as a glob is also recognised
+automatically."
+  (interactive
+   (list (read-string "Mark files matching (glob or regexp): ")
+         current-prefix-arg))
+  (unless emeld--root-node
+    (user-error "No comparison loaded"))
+  (let* ((glob-p (and (or glob (emeld--glob-looking-p pattern)) t))
+         (side (if (< (current-column) emeld--column-width) 'left 'right))
+         (count 0))
+    (cl-labels ((walk (nodes)
+                  (dolist (node nodes)
+                    (if (emeld-node-is-dir node)
+                        (walk (emeld-node-children node))
+                      (when (and (if (eq side 'left)
+                                     (emeld-node-left-path node)
+                                   (emeld-node-right-path node))
+                                 (emeld--match-pattern-p
+                                  pattern glob-p (emeld--node-relpath node)))
+                        (let ((rel (emeld--node-relpath node)))
+                          (emeld--set-mark rel side t)
+                          (cl-incf count)))))))
+      (walk (emeld-node-children emeld--root-node)))
+    (emeld--render)
+    (message "Marked %d file(s) matching %S on %s side"
+             count pattern side)))
+
+(defun emeld-flag-orphans ()
+  "Flag every one-sided file for deletion on its existing side.
+Walks every file node in the tree, including files inside one-sided
+directories, skipping directories themselves.  Re-renders and reports
+how many files were flagged."
+  (interactive)
+  (when emeld--git-mode
+    (user-error "Flagging for deletion is not available when comparing git revisions"))
+  (unless emeld--root-node
+    (user-error "No comparison loaded"))
+  (let ((count 0))
+    (cl-labels ((walk (nodes)
+                  (dolist (node nodes)
+                    (if (emeld-node-is-dir node)
+                        (walk (emeld-node-children node))
+                      (let ((left (emeld-node-left-path node))
+                            (right (emeld-node-right-path node)))
+                        (cond
+                         ((and left (not right))
+                          (emeld--set-flag (emeld--node-relpath node) 'left t)
+                          (cl-incf count))
+                         ((and right (not left))
+                          (emeld--set-flag (emeld--node-relpath node) 'right t)
+                          (cl-incf count))))))))
+      (walk (emeld-node-children emeld--root-node)))
+    (emeld--render)
+    (if (> count 0)
+        (message "Flagged %d one-sided file%s" count (if (= count 1) "" "s"))
+      (message "No one-sided files"))))
 
 (defun emeld--mark-nodes-by-status (statuses &optional side)
   "Mark on SIDE every file node whose `diff-status' is in STATUSES.
@@ -5134,21 +5369,18 @@ child node names.  Returns nil when REL is nil or no tree is loaded."
 
 (defun emeld--recompute-ancestors (node)
   "Recompute the diff-status of NODE's ancestors up to (and incl.) the root.
-A directory becomes `same' only when none of its children differ."
-  (let ((p (emeld-node-parent node)))
-    (while p
-      (setf (emeld-node-diff-status p)
-            (if (cl-some (lambda (c) (not (eq (emeld-node-diff-status c) 'same)))
-                         (emeld-node-children p))
-                'different 'same))
-      (setq p (emeld-node-parent p)))))
+Preserves one-sided (`left-only'/`right-only') ancestor statuses and
+`scanned' flags via `emeld--refresh-ancestor-statuses'."
+  (emeld--refresh-ancestor-statuses node))
 
 (defun emeld--reclassify-copied-node (node)
-  "Re-classify NODE in place after a copy populated the destination side.
+  "Re-classify NODE in place after a copy or deletion changed its sides.
 A file is re-statused from the two sides' on-disk presence (a copy makes
-both sides identical -> `same'); a directory is re-diffed so a non-mirror
-merge that leaves destination-only files is reflected accurately.  NODE's
-ancestors are then recomputed.  Mutates the tree without rendering."
+both sides identical -> `same'; a deletion drops the node or leaves it
+one-sided); a directory is re-diffed so a non-mirror merge that leaves
+destination-only files is reflected accurately, or re-statused when
+single-sided.  NODE's ancestors are then recomputed.  Mutates the tree
+without rendering."
   (let* ((rel (emeld--node-relpath node))
          (left-sub (concat (file-name-as-directory emeld--left-root) rel))
          (right-sub (concat (file-name-as-directory emeld--right-root) rel))
@@ -5194,13 +5426,13 @@ ancestors are then recomputed.  Mutates the tree without rendering."
     (emeld--recompute-ancestors node)))
 
 (defun emeld--update-after-copy (rels)
-  "Update only the synced RELS in the tree, then re-render once.
-RELS are the relative paths `emeld-copy' acted on (copied or deleted).
-Each node is re-classified in place from its current on-disk state — a
-copy makes it `same', a deletion drops it from the tree — and ancestors
-are recomputed, so the tree reflects the sync without the flash of a full
-rescan.  Falls back to a full `emeld-refresh' if any node cannot be
-located in the tree."
+  "Update only the touched RELS in the tree, then re-render once.
+RELS are the relative paths a copy or deletion acted on.  Each node is
+re-classified in place from its current on-disk state — a copy makes it
+`same', a deletion drops it from the tree or leaves it one-sided — and
+ancestors are recomputed, so the tree reflects the operation without the
+flash of a full rescan.  Falls back to a full `emeld-refresh' if any node
+cannot be located in the tree."
   (let ((ok t))
     (dolist (rel rels)
       (let ((node (and rel (emeld--find-node rel))))
@@ -5451,6 +5683,8 @@ state without the whole tree flashing (see `emeld--update-after-copy')."
   (interactive)
   (when emeld--git-mode
     (user-error "Copy is not available when comparing git revisions"))
+  (when (emeld--copy-busy-p)
+    (user-error "A copy is already in progress"))
   ;; Fail fast (before any prompt/copy) if rsync is required but missing.
   (when (and (eq emeld-copy-method 'rsync)
              (not (executable-find emeld-rsync-command)))
@@ -5662,30 +5896,39 @@ Callers that ignore the return value behave exactly as before."
     (emeld--trash-locate before)))
 
 (defun emeld-delete ()
-  "Delete files/directories on their marked side(s).
-When marks exist, each marked node is deleted from every side it is marked
-on (a node marked on both sides is deleted from both).  Otherwise the node at
-point is deleted from the current side (the column point is in)."
+  "Delete flagged files/directories, or the node at point.
+With deletion flags (set with \\[emeld-flag-delete]), every flagged side of
+every flagged node is deleted.  Marks (\\[emeld-mark]) are not consulted and
+survive the delete.  With nothing flagged, the node at point is deleted
+from the current side (the column point is in).  Deletions move files to
+trash and can be undone with `emeld-undo-last-op'.  Unavailable in git
+mode."
   (interactive)
   (when emeld--git-mode
     (user-error "Delete is not available when comparing git revisions"))
+  (when (emeld--copy-busy-p)
+    (user-error "A copy is already in progress"))
   (let* ((on-left (< (current-column) emeld--column-width))
          (side (if on-left "left" "right"))
-         (marked (let (paths)
-                   (maphash (lambda (k _) (push k paths)) emeld--marked-paths)
-                   (nreverse paths))))
-    (if marked
-        ;; Count side-marks so the prompt reflects what will actually be deleted.
+         (flagged (when emeld--flagged-paths
+                    (let (paths)
+                      (maphash (lambda (k _) (push k paths)) emeld--flagged-paths)
+                      (nreverse paths)))))
+    (if flagged
+        ;; Count flagged sides so the prompt reflects what will be deleted.
         (let ((targets 0))
-          (dolist (rel marked) (setq targets (+ targets (length (emeld--marked-sides rel)))))
-          (when (yes-or-no-p (format "Delete %d marked file(s) on their marked side(s)? "
-                                     targets))
+          (dolist (rel flagged)
+            (setq targets (+ targets (length (emeld--flagged-sides rel)))))
+          (when (yes-or-no-p
+                 (format "Delete %d flagged file(s) on their flagged side(s)? "
+                         targets))
             (let ((count 0) (errors 0) (missing 0))
-              (dolist (rel marked)
-                (dolist (s (emeld--marked-sides rel))
-                  (let ((path (expand-file-name rel (if (eq s 'left)
-                                                        emeld--left-root
-                                                      emeld--right-root))))
+              (dolist (rel flagged)
+                (dolist (s (emeld--flagged-sides rel))
+                  (let ((path (expand-file-name
+                               rel (if (eq s 'left)
+                                       emeld--left-root
+                                     emeld--right-root))))
                     (if (file-exists-p path)
                         (condition-case nil
                             (let ((is-dir (file-directory-p path))
@@ -5697,14 +5940,38 @@ point is deleted from the current side (the column point is in)."
                                        :time (current-time) :is-dir is-dir))))
                           (error (cl-incf errors)))
                       (cl-incf missing)))))
-              ;; Update only the affected nodes in place (no full rescan/flash);
-              ;; `emeld--update-after-copy' re-classifies each from on-disk state
-              ;; and drops nodes now gone from both sides.
-              (clrhash emeld--marked-paths)
-              (emeld--update-after-copy marked)
-              (message "Deleted %d file(s)%s%s" count
-                       (if (> missing 0) (format ", %d already gone" missing) "")
-                       (if (> errors 0) (format " (%d errors)" errors) "")))))
+              ;; Clear only the deletion flags; marks survive.
+              (when emeld--flagged-paths
+                (clrhash emeld--flagged-paths))
+              ;; Update every flagged node in place from disk truth — whether
+              ;; deleted, already missing or failed — so stale rows are
+              ;; reclassified or dropped.  Files go through
+              ;; `emeld--update-after-copy'; directories are rescanned so
+              ;; one-sided dirs relist properly.
+              (let (file-rels)
+                (dolist (rel flagged)
+                  (let ((node (emeld--find-node rel)))
+                    (cond
+                     ((null node)
+                      (push rel file-rels))
+                     ((emeld-node-is-dir node)
+                      (let* ((left (emeld--node-abs-path node 'left))
+                             (right (emeld--node-abs-path node 'right))
+                             (left-dir (and left (file-directory-p left)))
+                             (right-dir (and right (file-directory-p right))))
+                        (if (or left-dir right-dir)
+                            (emeld--rescan-directory-node
+                             node (and left-dir left) (and right-dir right))
+                          (emeld--reclassify-copied-node node))))
+                     (t (push rel file-rels)))))
+                (when file-rels
+                  (emeld--update-after-copy file-rels)))
+              (emeld--render)
+              (message "Deleted %d flagged file(s)%s%s" count
+                       (if (> missing 0)
+                           (format ", %d already gone" missing) "")
+                       (if (> errors 0)
+                           (format " (%d errors)" errors) "")))))
       (let* ((node (get-text-property (point) 'emeld-node))
              (path (and node (if on-left (emeld-node-left-path node)
                                (emeld-node-right-path node)))))
@@ -5712,8 +5979,11 @@ point is deleted from the current side (the column point is in)."
         (unless path (user-error "No file on %s side to delete" side))
         (when (yes-or-no-p (format "Delete %s from %s side?" (emeld-node-name node) side))
           (condition-case err
-              (progn
-                (emeld--delete-one path)
+              (let ((is-dir (file-directory-p path))
+                    (trash (emeld--delete-one path)))
+                (when trash
+                  (emeld--log-op (list :type 'delete :path path :trash trash
+                                       :time (current-time) :is-dir is-dir)))
                 ;; Local in-place update of just this node (no full rescan/flash).
                 (emeld--update-after-copy (list (emeld--node-relpath node)))
                 (message "Deleted %s from %s side" (emeld-node-name node) side))
@@ -5721,12 +5991,14 @@ point is deleted from the current side (the column point is in)."
 
 (defun emeld-delete-at-point ()
   "Delete the file/directory at point on the current side (Dired-style).
-Unlike `emeld-delete', any marks are ignored: only the node at point is
-deleted, from the side (pane) point is in.  Undo with
+Unlike `emeld-delete', any deletion flags are ignored: only the node at
+point is deleted, from the side (pane) point is in.  Undo with
 `emeld-undo-last-op'."
   (interactive)
   (when emeld--git-mode
     (user-error "Delete is not available when comparing git revisions"))
+  (when (emeld--copy-busy-p)
+    (user-error "A copy is already in progress"))
   (let* ((on-left (< (current-column) emeld--column-width))
          (side (if on-left "left" "right"))
          (node (get-text-property (point) 'emeld-node))
@@ -5915,45 +6187,57 @@ own safety checks, so out-of-order undo is safe."
   "Swap the left and right comparison directories and flip all node paths.
 In git mode the two revisions are swapped and the comparison re-scanned."
   (interactive)
-  (if emeld--git-mode
-      (progn
-        (cl-rotatef emeld--git-left-rev emeld--git-right-rev)
-        (setf (emeld-node-name emeld--root-node)
-              (emeld--git-rev-label emeld--git-left-rev)
-              (emeld-node-name-right emeld--root-node)
-              (emeld--git-rev-label emeld--git-right-rev))
-        (emeld-refresh)
-        (message "Swapped revisions: %s <-> %s"
-                 (emeld--git-rev-label emeld--git-left-rev)
-                 (emeld--git-rev-label emeld--git-right-rev)))
-    (unless (and emeld--left-root emeld--right-root)
-      (user-error "No directories loaded to swap"))
-    ;; 1. Swap the root directory variables
-    (cl-rotatef emeld--left-root emeld--right-root)
-    ;; 2. Recursively swap paths and flip side-exclusive statuses in the tree
-    (cl-labels ((swap-node (node)
-                  (when node
-                    ;; Swap left and right paths
-                    (cl-rotatef (emeld-node-left-path node)
-                                (emeld-node-right-path node))
-                    ;; Cached file-meta tags follow their paths.
-                    (cl-rotatef (emeld-node-left-meta node)
-                                (emeld-node-right-meta node))
-                    ;; Flip side-exclusive diff statuses
-                    (cl-case (emeld-node-diff-status node)
-                      (left-only (setf (emeld-node-diff-status node) 'right-only))
-                      (right-only (setf (emeld-node-diff-status node) 'left-only)))
-                    ;; Recurse into children
-                    (mapc #'swap-node (emeld-node-children node)))))
-      ;; Swap the root node's display names too
-      (let ((old-name (emeld-node-name emeld--root-node))
-            (old-name-right (emeld-node-name-right emeld--root-node)))
-        (setf (emeld-node-name emeld--root-node) (or old-name-right old-name))
-        (setf (emeld-node-name-right emeld--root-node) old-name))
-      (swap-node emeld--root-node))
-    ;; 3. Redraw
-    (emeld--render)
-    (message "Swapped left and right panes.")))
+  (cl-labels ((swap-side (side)
+                (if (eq side 'left) 'right 'left))
+              (swap-table-sides (table)
+                (when table
+                  (maphash (lambda (rel sides)
+                             (puthash rel (mapcar #'swap-side sides) table))
+                           table))))
+    (if emeld--git-mode
+        (progn
+          (cl-rotatef emeld--git-left-rev emeld--git-right-rev)
+          (setf (emeld-node-name emeld--root-node)
+                (emeld--git-rev-label emeld--git-left-rev)
+                (emeld-node-name-right emeld--root-node)
+                (emeld--git-rev-label emeld--git-right-rev))
+          (swap-table-sides emeld--marked-paths)
+          (swap-table-sides emeld--flagged-paths)
+          (emeld-refresh)
+          (message "Swapped revisions: %s <-> %s"
+                   (emeld--git-rev-label emeld--git-left-rev)
+                   (emeld--git-rev-label emeld--git-right-rev)))
+      (unless (and emeld--left-root emeld--right-root)
+        (user-error "No directories loaded to swap"))
+      ;; 1. Swap the root directory variables and the side labels of
+      ;; marks/flags so they keep referring to the same physical files.
+      (cl-rotatef emeld--left-root emeld--right-root)
+      (swap-table-sides emeld--marked-paths)
+      (swap-table-sides emeld--flagged-paths)
+      ;; 2. Recursively swap paths and flip side-exclusive statuses in the tree
+      (cl-labels ((swap-node (node)
+                    (when node
+                      ;; Swap left and right paths
+                      (cl-rotatef (emeld-node-left-path node)
+                                  (emeld-node-right-path node))
+                      ;; Cached file-meta tags follow their paths.
+                      (cl-rotatef (emeld-node-left-meta node)
+                                  (emeld-node-right-meta node))
+                      ;; Flip side-exclusive diff statuses
+                      (cl-case (emeld-node-diff-status node)
+                        (left-only (setf (emeld-node-diff-status node) 'right-only))
+                        (right-only (setf (emeld-node-diff-status node) 'left-only)))
+                      ;; Recurse into children
+                      (mapc #'swap-node (emeld-node-children node)))))
+        ;; Swap the root node's display names too
+        (let ((old-name (emeld-node-name emeld--root-node))
+              (old-name-right (emeld-node-name-right emeld--root-node)))
+          (setf (emeld-node-name emeld--root-node) (or old-name-right old-name))
+          (setf (emeld-node-name-right emeld--root-node) old-name))
+        (swap-node emeld--root-node))
+      ;; 3. Redraw
+      (emeld--render)
+      (message "Swapped left and right panes."))))
 
 (defun emeld--toggle-indicator (label enabled)
   "Return a string for toggle LABEL showing ENABLED state.
@@ -6674,14 +6958,23 @@ pane."
           (let* ((start (point))
                  (lmarked (emeld--marked-side-p rel 'left))
                  (rmarked (emeld--marked-side-p rel 'right))
+                 (lflagged (emeld--flagged-side-p rel 'left))
+                 (rflagged (emeld--flagged-side-p rel 'right))
                  ;; Tag each mark cell with `emeld-mark-cell' so a single
-                 ;; mark/unmark can rewrite just that glyph (`emeld--update-line-mark')
-                 ;; instead of re-rendering the whole tree.
-                 (left-mark (propertize (if lmarked "*" " ")
-                                        'face (and lmarked 'font-lock-keyword-face)
+                 ;; mark/unmark/flag can rewrite just that glyph
+                 ;; (`emeld--update-line-mark') instead of re-rendering the
+                 ;; whole tree.
+                 (left-mark (propertize (cond (lflagged "D")
+                                              (lmarked "*")
+                                              (t " "))
+                                        'face (cond (lflagged 'emeld-flag-face)
+                                                    (lmarked 'font-lock-keyword-face))
                                         'emeld-mark-cell 'left))
-                 (right-mark (propertize (if rmarked "*" " ")
-                                         'face (and rmarked 'font-lock-keyword-face)
+                 (right-mark (propertize (cond (rflagged "D")
+                                               (rmarked "*")
+                                               (t " "))
+                                         'face (cond (rflagged 'emeld-flag-face)
+                                                     (rmarked 'font-lock-keyword-face))
                                          'emeld-mark-cell 'right)))
             ;; Record this node's line start when it is the point-restore target
             ;; (O3), so the caller jumps straight here after the render rather
@@ -6876,7 +7169,7 @@ pane."
    ("b" "copy file right→left (peek: hunk)" emeld-copy-right-to-left)
    ("R" (lambda () (if emeld-copy-mirror "[x] mirror copy (--delete)" "[ ] mirror copy (--delete)"))
     (lambda () (interactive) (emeld-toggle-mirror)) :transient t)
-   ("x"   "delete marked/at point" emeld-delete)
+   ("x"   "delete flagged sides (or at point)" emeld-delete)
    ("D"   "delete at point (this pane)" emeld-delete-at-point)
    ("u"   "undo last delete/copy/block" emeld-undo-last-op)
    ("l"   "list operations" emeld-list-operations)])
@@ -6929,14 +7222,19 @@ pane."
     ("{" "indent less"  emeld-decrease-indent :transient t)]])
 
 (transient-define-prefix emeld-dispatch-mark ()
-  "Mark nodes, per side."
-  ["Mark"
-   ("m"   "mark"            emeld-mark :transient t)
-   ("u"   "unmark"          emeld-unmark :transient t)
-   ("* m" "modified"        emeld-mark-modified :transient t)
-   ("* l" "left-only (new)" emeld-mark-left-only :transient t)
-   ("* c" "mirror right"  emeld-mark-to-copy :transient t)
-   ("U"   "unmark all"      emeld-unmark-all :transient t)])
+  "Mark and flag nodes, per side."
+  ["Mark / Flag"
+   ("m"   "mark"                    emeld-mark :transient t)
+   ("d"   "flag for deletion"       emeld-flag-delete :transient t)
+   ("u"   "unmark/unflag"           emeld-unmark :transient t)
+   ("DEL" "unmark/unflag backward"  emeld-unmark-backward :transient t)
+   ("* m" "modified"                emeld-mark-modified :transient t)
+   ("* l" "left-only (new)"         emeld-mark-left-only :transient t)
+   ("* c" "mirror right"            emeld-mark-to-copy :transient t)
+   ("* t" "toggle marks"            emeld-toggle-marks :transient t)
+   ("* o" "flag one-sided files"    emeld-flag-orphans :transient t)
+   ("% m" "mark matching pattern"   emeld-mark-regexp :transient t)
+   ("U"   "unmark/unflag all"       emeld-unmark-all :transient t)])
 
 (transient-define-prefix emeld-dispatch-open ()
   "Open, preview, or jump."
@@ -6955,7 +7253,7 @@ pane."
   "Transient menu for emeld."
   ["Transient commands"
    :class transient-columns
-   [("d" "compare" emeld-dispatch-compare)
+   [("C-d" "compare" emeld-dispatch-compare)
     ("T" "git"     emeld-dispatch-git)
     ("h" "diff"    emeld-dispatch-diff)]
    [("s" "sync"    emeld-dispatch-sync)
